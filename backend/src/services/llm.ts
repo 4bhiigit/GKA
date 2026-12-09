@@ -6,6 +6,22 @@ export interface ChatMessageParam {
   content: string;
 }
 
+const GEMINI_MODEL_FALLBACKS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-flash-latest',
+  'gemini-2.5-flash',
+];
+
+function getGeminiModelCandidates(): string[] {
+  return Array.from(new Set([config.geminiModel, ...GEMINI_MODEL_FALLBACKS].filter(Boolean)));
+}
+
+function sanitizeErrorMessage(err: any): string {
+  const raw = String(err?.message || err || 'Unknown error');
+  return raw.replace(/key=[^&\s]+/gi, 'key=[REDACTED]').slice(0, 240);
+}
+
 function buildGeminiPrompt(messages: ChatMessageParam[]): string {
   const systemMessage = messages.find((m) => m.role === 'system')?.content || '';
   const conversationHistory = messages
@@ -27,33 +43,51 @@ export class LLMService {
   }
 
   /**
-   * Stream response tokens from the single configured Gemini model
+   * Stream response tokens from Gemini (primary model with automatic Gemini Flash fallbacks)
    */
   public static async *streamChat(messages: ChatMessageParam[]): AsyncGenerator<string, void, unknown> {
     const gemini = this.getGemini();
 
-    if (gemini) {
+    if (!gemini) {
+      yield `Notice: GEMINI_API_KEY is not configured on the backend server. Add GEMINI_API_KEY to your backend environment variables (Render / .env) and restart.\n\nRetrieved query:\n\n${messages[messages.length - 1]?.content || ''}`;
+      return;
+    }
+
+    const prompt = buildGeminiPrompt(messages);
+    let lastError = '';
+
+    for (const modelName of getGeminiModelCandidates()) {
       try {
         const model = gemini.getGenerativeModel({
-          model: config.geminiModel,
+          model: modelName,
           generationConfig: {
             temperature: 0.2,
             maxOutputTokens: 3000,
           },
         });
-        const result = await model.generateContentStream(buildGeminiPrompt(messages));
+        const result = await model.generateContentStream(prompt);
+        let yieldedAny = false;
 
         for await (const chunk of result.stream) {
-          const text = chunk.text();
-          if (text) yield text;
+          let text = '';
+          try {
+            text = chunk.text();
+          } catch {
+            // Skip non-text / metadata-only trailing chunks
+          }
+          if (text) {
+            yieldedAny = true;
+            yield text;
+          }
         }
-        return;
+        if (yieldedAny) return;
       } catch (err: any) {
-        console.warn(`[LLMService] Gemini model ${config.geminiModel} stream error: ${err.message}`);
+        lastError = sanitizeErrorMessage(err);
+        console.warn(`[LLMService] Gemini model ${modelName} stream error: ${lastError}`);
       }
     }
 
-    yield `Notice: Unable to reach Gemini inference (${config.geminiModel}). Verify GEMINI_API_KEY in .env.\n\nRetrieved context for query:\n\n${messages[messages.length - 1]?.content || ''}`;
+    yield `Notice: Unable to reach Gemini inference (${config.geminiModel}). Reason: ${lastError || 'No response returned'}.\n\nVerify GEMINI_API_KEY and quota on the backend server.\n\nRetrieved query:\n\n${messages[messages.length - 1]?.content || ''}`;
   }
 
   /**
@@ -61,18 +95,21 @@ export class LLMService {
    */
   public static async generateSummary(systemPrompt: string, content: string): Promise<string> {
     const gemini = this.getGemini();
+    if (!gemini) {
+      return 'Summary generation unavailable: GEMINI_API_KEY is not configured on the backend server.';
+    }
 
-    if (gemini) {
+    for (const modelName of getGeminiModelCandidates()) {
       try {
-        const model = gemini.getGenerativeModel({ model: config.geminiModel });
+        const model = gemini.getGenerativeModel({ model: modelName });
         const res = await model.generateContent(`${systemPrompt}\n\nUser Input:\n${content}`);
         const text = res.response.text();
         if (text) return text;
       } catch (err: any) {
-        console.warn(`[LLMService] Gemini summary model ${config.geminiModel} error: ${err.message}`);
+        console.warn(`[LLMService] Gemini summary model ${modelName} error: ${sanitizeErrorMessage(err)}`);
       }
     }
 
-    return 'Summary generation unavailable. Please check GEMINI_API_KEY.';
+    return 'Summary generation unavailable. Please check GEMINI_API_KEY and quota on the backend server.';
   }
 }

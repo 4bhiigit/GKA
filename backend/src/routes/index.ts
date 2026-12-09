@@ -20,6 +20,7 @@ router.get('/health', (req: Request, res: Response) => {
     config: {
       vectorStoreType: config.vectorStoreType,
       llmModel: config.geminiModel,
+      embeddingModel: config.geminiEmbeddingModel,
       embeddingProvider: config.embeddingProvider,
       geminiConfigured: !!config.geminiApiKey,
       githubTokenConfigured: !!config.githubToken,

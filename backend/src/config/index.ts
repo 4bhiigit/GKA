@@ -49,11 +49,11 @@ export const config = {
   tokenEncryptionKey: process.env.TOKEN_ENCRYPTION_KEY || '',
   allowGuestAccess: (process.env.ALLOW_GUEST_ACCESS || 'true').toLowerCase() !== 'false',
 
-  geminiApiKey: process.env.GEMINI_API_KEY || '',
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+  geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
+  geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
 
-  embeddingProvider: (process.env.EMBEDDING_PROVIDER || 'gemini') as 'gemini' | 'local',
-  geminiEmbeddingModel: process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001',
+  embeddingProvider: (process.env.EMBEDDING_PROVIDER || 'gemini').trim() as 'gemini' | 'local',
+  geminiEmbeddingModel: (process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001').trim(),
 
   vectorStoreType: (process.env.VECTOR_STORE_TYPE || 'embedded') as 'embedded' | 'qdrant',
   qdrantUrl: process.env.QDRANT_URL || 'http://localhost:6333',

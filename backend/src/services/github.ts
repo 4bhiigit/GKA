@@ -1,7 +1,12 @@
 import axios, { AxiosRequestConfig } from 'axios';
 import crypto from 'crypto';
+import zlib from 'zlib';
 import { config } from '../config';
 import { RepoFile } from '../types';
+
+const MAX_ARCHIVE_COMPRESSED_BYTES = 25 * 1024 * 1024;
+const MAX_ARCHIVE_DECOMPRESSED_BYTES = 80 * 1024 * 1024;
+const MAX_ARCHIVE_CACHE_REPOS = 4;
 
 export interface GitHubRepoMetadata {
   owner: string;
@@ -59,13 +64,81 @@ function encodeGitHubPath(filePath: string): string {
     .join('/');
 }
 
+function readNullTerminatedAscii(buf: Buffer, start: number, end: number): string {
+  const slice = buf.subarray(start, end);
+  const zeroIdx = slice.indexOf(0);
+  return slice.subarray(0, zeroIdx === -1 ? slice.length : zeroIdx).toString('utf8');
+}
+
+function parsePaxPath(data: Buffer): string | null {
+  let offset = 0;
+  while (offset < data.length) {
+    const spaceIdx = data.indexOf(0x20, offset);
+    if (spaceIdx === -1) break;
+    const len = parseInt(data.subarray(offset, spaceIdx).toString('ascii'), 10);
+    if (!Number.isFinite(len) || len <= 0 || offset + len > data.length) break;
+    const record = data.subarray(spaceIdx + 1, offset + len).toString('utf8').replace(/\n$/, '');
+    if (record.startsWith('path=')) {
+      return record.slice(5);
+    }
+    offset += len;
+  }
+  return null;
+}
+
+function isRateLimitError(error: any): boolean {
+  const status = error?.response?.status;
+  if (status === 429) return true;
+  if (status !== 403) return false;
+  const remaining = error?.response?.headers?.['x-ratelimit-remaining'];
+  const message = String(error?.response?.data?.message || error?.message || '').toLowerCase();
+  return remaining === '0' || message.includes('rate limit');
+}
+
+function evaluateEligibleFile(filePath: string, size: number): { ext: string } | null {
+  if (!filePath || filePath.includes('\0') || filePath.startsWith('/') || filePath.startsWith('\\')) {
+    return null;
+  }
+  const normalizedPath = filePath.toLowerCase();
+  if (normalizedPath.split('/').some((seg) => seg === '..' || seg === '.')) {
+    return null;
+  }
+  if (IGNORED_PATHS.some((ignored) => normalizedPath.includes(ignored))) {
+    return null;
+  }
+
+  const fileName = normalizedPath.split('/').pop() || '';
+  if (IGNORED_EXACT_FILES.has(fileName)) {
+    return null;
+  }
+  if (normalizedPath.endsWith('.min.js') || normalizedPath.endsWith('.min.css')) {
+    return null;
+  }
+
+  const ext = fileName.includes('.') ? fileName.split('.').pop() || '' : fileName;
+  if (!ALLOWED_EXTENSIONS.has(ext)) {
+    return null;
+  }
+  if (size > config.maxFileSizeBytes) {
+    return null;
+  }
+
+  return { ext };
+}
+
 export class GitHubService {
+  private static globalTokenRejected = false;
+  private static publicArchiveCache = new Map<
+    string,
+    { tree: RepoFile[]; contents: Map<string, string>; expiresAt: number }
+  >();
+
   private static getHeaders(customToken?: string, useGlobalFallback: boolean = true) {
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github.v3+json',
       'User-Agent': 'GitHub-Knowledge-Assistant',
     };
-    const token = customToken || (useGlobalFallback ? config.githubToken : '');
+    const token = customToken || (useGlobalFallback && !this.globalTokenRejected ? config.githubToken : '');
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
@@ -82,8 +155,9 @@ export class GitHubService {
         },
       });
     } catch (error: any) {
-      if (!customToken && config.githubToken && error.response?.status === 401) {
-        console.warn('[GitHubService] Global GITHUB_TOKEN returned 401; retrying unauthenticated for public request.');
+      if (!customToken && config.githubToken && !this.globalTokenRejected && error.response?.status === 401) {
+        this.globalTokenRejected = true;
+        console.warn('[GitHubService] Global GITHUB_TOKEN returned 401; switching to unauthenticated public requests.');
         return axios.get(url, {
           ...options,
           headers: {
@@ -94,6 +168,171 @@ export class GitHubService {
       }
       throw error;
     }
+  }
+
+  private static getCachedPublicArchive(owner: string, repo: string, branch: string) {
+    const key = `${owner.toLowerCase()}/${repo.toLowerCase()}@${branch}`;
+    const cached = this.publicArchiveCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached;
+    }
+    if (cached) {
+      this.publicArchiveCache.delete(key);
+    }
+    return null;
+  }
+
+  private static async fetchPublicMetadataFallback(owner: string, repo: string): Promise<GitHubRepoMetadata> {
+    const encodedOwner = encodeURIComponent(owner);
+    const encodedRepo = encodeURIComponent(repo);
+    const refsUrl = `https://github.com/${encodedOwner}/${encodedRepo}.git/info/refs?service=git-upload-pack`;
+
+    try {
+      const response = await axios.get(refsUrl, {
+        responseType: 'text',
+        transformResponse: [(data) => data],
+        timeout: 12000,
+        headers: { 'User-Agent': 'git/2.40.0' },
+      });
+
+      const body = typeof response.data === 'string' ? response.data : '';
+      const symrefMatch = body.match(/symref=HEAD:refs\/heads\/([^\s\0]+)/);
+      const defaultBranch = symrefMatch?.[1] || 'main';
+
+      return {
+        owner,
+        name: repo,
+        defaultBranch,
+        description: '',
+        language: 'Codebase',
+        stars: 0,
+        isPrivate: false,
+      };
+    } catch (err: any) {
+      const status = err?.response?.status;
+      if (status === 401 || status === 403 || status === 404) {
+        throw new Error(`Repository ${owner}/${repo} not found or is private (sign in with GitHub to access private repos).`);
+      }
+      throw err;
+    }
+  }
+
+  private static async fetchPublicArchiveFallback(
+    owner: string,
+    repo: string,
+    branch: string
+  ): Promise<{ tree: RepoFile[]; contents: Map<string, string> }> {
+    const existing = this.getCachedPublicArchive(owner, repo, branch);
+    if (existing) {
+      return existing;
+    }
+
+    const encodedOwner = encodeURIComponent(owner);
+    const encodedRepo = encodeURIComponent(repo);
+    const encodedBranch = encodeURIComponent(branch);
+    const candidateUrls = [
+      `https://codeload.github.com/${encodedOwner}/${encodedRepo}/tar.gz/refs/heads/${encodedBranch}`,
+      `https://codeload.github.com/${encodedOwner}/${encodedRepo}/tar.gz/${encodedBranch}`,
+    ];
+
+    let compressedBuffer: Buffer | null = null;
+    let lastError: any = null;
+    for (const url of candidateUrls) {
+      try {
+        const res = await axios.get(url, {
+          responseType: 'arraybuffer',
+          timeout: 25000,
+          maxContentLength: MAX_ARCHIVE_COMPRESSED_BYTES,
+          maxBodyLength: MAX_ARCHIVE_COMPRESSED_BYTES,
+          headers: { 'User-Agent': 'GitHub-Knowledge-Assistant' },
+        });
+        compressedBuffer = Buffer.from(res.data);
+        break;
+      } catch (err: any) {
+        lastError = err;
+      }
+    }
+
+    if (!compressedBuffer) {
+      if (lastError?.response?.status === 404) {
+        throw new Error(`Failed to fetch tree for branch "${branch}". Verify repository and branch exist.`);
+      }
+      throw new Error(`Failed to download public archive fallback: ${lastError?.message || 'unknown error'}`);
+    }
+
+    const tarBuffer = zlib.gunzipSync(compressedBuffer, {
+      maxOutputLength: MAX_ARCHIVE_DECOMPRESSED_BYTES,
+    });
+
+    const tree: RepoFile[] = [];
+    const contents = new Map<string, string>();
+    let offset = 0;
+    let paxPath: string | null = null;
+    let gnuLongPath: string | null = null;
+
+    while (offset + 512 <= tarBuffer.length) {
+      const header = tarBuffer.subarray(offset, offset + 512);
+      offset += 512;
+
+      if (header.every((b) => b === 0)) break;
+
+      const name = readNullTerminatedAscii(header, 0, 100);
+      const sizeStr = readNullTerminatedAscii(header, 124, 136).trim();
+      const size = parseInt(sizeStr, 8) || 0;
+      const typeFlag = String.fromCharCode(header[156] || 48);
+      const prefix = readNullTerminatedAscii(header, 345, 500);
+      const rawEntryPath = prefix ? `${prefix}/${name}` : name;
+
+      const paddedSize = Math.ceil(size / 512) * 512;
+      if (offset + size > tarBuffer.length) break;
+      const data = tarBuffer.subarray(offset, offset + size);
+      offset += paddedSize;
+
+      if (typeFlag === 'x') {
+        paxPath = parsePaxPath(data);
+        continue;
+      }
+      if (typeFlag === 'L') {
+        gnuLongPath = data.toString('utf8').replace(/\0+$/, '');
+        continue;
+      }
+
+      const fullEntryPath = paxPath || gnuLongPath || rawEntryPath;
+      paxPath = null;
+      gnuLongPath = null;
+
+      if (typeFlag !== '0' && typeFlag !== '\0') {
+        continue;
+      }
+
+      const slashIdx = fullEntryPath.indexOf('/');
+      const relPath = slashIdx === -1 ? fullEntryPath : fullEntryPath.slice(slashIdx + 1);
+      const eligible = evaluateEligibleFile(relPath, size);
+      if (!eligible) continue;
+
+      tree.push({
+        path: relPath,
+        size,
+        type: 'blob',
+        sha: '',
+        url: '',
+        language: eligible.ext,
+      });
+      contents.set(relPath, data.toString('utf8'));
+
+      if (tree.length >= config.maxFilesPerRepo) {
+        break;
+      }
+    }
+
+    if (this.publicArchiveCache.size >= MAX_ARCHIVE_CACHE_REPOS) {
+      const oldestKey = this.publicArchiveCache.keys().next().value;
+      if (oldestKey) this.publicArchiveCache.delete(oldestKey);
+    }
+    const cacheKey = `${owner.toLowerCase()}/${repo.toLowerCase()}@${branch}`;
+    const entry = { tree, contents, expiresAt: Date.now() + 10 * 60 * 1000 };
+    this.publicArchiveCache.set(cacheKey, entry);
+    return entry;
   }
 
   /**
@@ -176,7 +415,17 @@ export class GitHubService {
         err.statusCode = 401;
         throw err;
       }
-      if (status === 403 && error.response?.headers['x-ratelimit-remaining'] === '0') {
+      if (isRateLimitError(error)) {
+        if (!customToken) {
+          console.warn(`[GitHubService] API rate limited on metadata for ${owner}/${repo}; falling back to public git refs.`);
+          try {
+            return await this.fetchPublicMetadataFallback(owner, repo);
+          } catch (fallbackErr: any) {
+            if (fallbackErr?.message?.includes('not found or is private')) {
+              throw fallbackErr;
+            }
+          }
+        }
         throw new Error('GitHub API rate limit exceeded. Please sign in with GitHub or configure GITHUB_TOKEN.');
       }
       throw new Error(`Failed to fetch repo metadata: ${error.message}`);
@@ -205,37 +454,19 @@ export class GitHubService {
         if (item.type !== 'blob') continue;
 
         const filePath: string = item.path;
-        const normalizedPath = filePath.toLowerCase();
-
-        if (IGNORED_PATHS.some((ignored) => normalizedPath.includes(ignored))) {
-          continue;
-        }
-
-        const fileName = normalizedPath.split('/').pop() || '';
-        if (IGNORED_EXACT_FILES.has(fileName)) {
-          continue;
-        }
-
-        if (normalizedPath.endsWith('.min.js') || normalizedPath.endsWith('.min.css')) {
-          continue;
-        }
-
-        const ext = fileName.includes('.') ? fileName.split('.').pop() || '' : fileName;
-        if (!ALLOWED_EXTENSIONS.has(ext)) {
-          continue;
-        }
-
-        if (item.size && item.size > config.maxFileSizeBytes) {
+        const size = item.size || 0;
+        const eligible = evaluateEligibleFile(filePath, size);
+        if (!eligible) {
           continue;
         }
 
         filteredFiles.push({
           path: filePath,
-          size: item.size || 0,
+          size,
           type: 'blob',
           sha: item.sha,
           url: item.url,
-          language: ext,
+          language: eligible.ext,
         });
 
         if (filteredFiles.length >= config.maxFilesPerRepo) {
@@ -246,14 +477,19 @@ export class GitHubService {
       return filteredFiles;
     } catch (error: any) {
       const status = error.response?.status;
+      if (isRateLimitError(error)) {
+        if (!customToken) {
+          console.warn(`[GitHubService] API rate limited on tree for ${owner}/${repo}@${branch}; falling back to public tarball.`);
+          const archive = await this.fetchPublicArchiveFallback(owner, repo, branch);
+          return archive.tree;
+        }
+        throw new Error('GitHub API rate limit exceeded while fetching repository tree.');
+      }
       if (status === 404) {
         throw new Error(`Failed to fetch tree for branch "${branch}". Verify repository and branch exist.`);
       }
       if (status === 401) {
         throw new Error('GitHub authorization expired or invalid while fetching repository tree.');
-      }
-      if (status === 403 && error.response?.headers?.['x-ratelimit-remaining'] === '0') {
-        throw new Error('GitHub API rate limit exceeded while fetching repository tree.');
       }
       throw new Error(`GitHub tree fetch error: ${error.message}`);
     }
@@ -269,6 +505,13 @@ export class GitHubService {
     filePath: string,
     customToken?: string
   ): Promise<string> {
+    if (!customToken) {
+      const archived = this.getCachedPublicArchive(owner, repo, branch);
+      if (archived?.contents.has(filePath)) {
+        return archived.contents.get(filePath) || '';
+      }
+    }
+
     const encodedPath = encodeGitHubPath(filePath);
     const encodedOwner = encodeURIComponent(owner);
     const encodedRepo = encodeURIComponent(repo);
@@ -497,7 +740,14 @@ export class GitHubService {
       this.setCache(cacheKey, result);
       return result;
     } catch (err: any) {
-      if (err.response?.status !== 401 && err.response?.status !== 403 && err.response?.status !== 404) {
+      const status = err.response?.status;
+      const canFallbackPublicRaw =
+        !isPrivate &&
+        status !== 401 &&
+        status !== 404 &&
+        (status !== 403 || isRateLimitError(err));
+
+      if (canFallbackPublicRaw) {
         try {
           const rawContent = await this.fetchFileContent(owner, repo, branch, filePath, customToken);
           if (rawContent) {

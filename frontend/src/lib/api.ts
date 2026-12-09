@@ -1,14 +1,65 @@
 import { Repository, IngestionProgress, FileNode, ChatMessage, Citation, User, GitHubUserRepo, RepoFileContent } from './types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:5000/api';
+const TOKEN_STORAGE_KEY = 'gka_token';
+const USER_STORAGE_KEY = 'gka_user';
+const LEGACY_USER_ID_KEY = 'gka_user_id';
 
-function getAuthHeaders(userId?: string): HeadersInit {
-  const token = userId || (typeof window !== 'undefined' ? localStorage.getItem('gka_user_id') : null);
+export class ApiRequestError extends Error {
+  status?: number;
+  code?: string;
+
+  constructor(message: string, status?: number, code?: string) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export function getBackendOrigin(): string {
+  if (API_BASE === '/api' || API_BASE === '/api/') {
+    return '';
+  }
+  return API_BASE.replace(/\/api\/?$/, '');
+}
+
+export function getStoredToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function setStoredSession(token: string, user: User): void {
+  if (typeof window === 'undefined') return;
+  localStorage.removeItem(LEGACY_USER_ID_KEY);
+  localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+}
+
+export function clearStoredSession(): void {
+  if (typeof window === 'undefined') return;
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+  localStorage.removeItem(USER_STORAGE_KEY);
+  localStorage.removeItem(LEGACY_USER_ID_KEY);
+}
+
+function getAuthHeaders(tokenOverride?: string): Record<string, string> {
+  const token = tokenOverride || getStoredToken();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
   return headers;
+}
+
+function decodeBase64Utf8(base64Str: string): string {
+  const clean = base64Str.replace(/\s+/g, '');
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
 }
 
 export async function fetchHealth(): Promise<any> {
@@ -17,26 +68,45 @@ export async function fetchHealth(): Promise<any> {
 }
 
 // Authentication API
-export async function exchangeGitHubCode(code: string): Promise<{ user: User; token: string }> {
+export async function exchangeGitHubCode(code: string, state: string): Promise<{ user: User; token: string }> {
   const res = await fetch(`${API_BASE}/auth/github/exchange`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code }),
+    credentials: 'include',
+    body: JSON.stringify({ code, state }),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to exchange GitHub code');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiRequestError(data.error || 'Failed to exchange GitHub code', res.status, data.code);
+  }
   return data;
 }
 
-export async function fetchCurrentUser(userId?: string): Promise<User | null> {
+export async function logoutSession(): Promise<void> {
   try {
-    const token = userId || (typeof window !== 'undefined' ? localStorage.getItem('gka_user_id') : null);
+    await fetch(`${API_BASE}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders(),
+    });
+  } catch {
+    // Ignore network failures during client sign-out
+  } finally {
+    clearStoredSession();
+  }
+}
+
+export async function fetchCurrentUser(): Promise<User | null> {
+  try {
+    const token = getStoredToken();
     if (!token) {
+      localStorage.removeItem(LEGACY_USER_ID_KEY);
       return null;
     }
 
     const res = await fetch(`${API_BASE}/auth/me`, {
       headers: getAuthHeaders(token),
+      credentials: 'include',
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -46,22 +116,27 @@ export async function fetchCurrentUser(userId?: string): Promise<User | null> {
   }
 }
 
-export async function fetchUserGitHubRepos(userId?: string): Promise<GitHubUserRepo[]> {
+export async function fetchUserGitHubRepos(): Promise<GitHubUserRepo[]> {
   const res = await fetch(`${API_BASE}/auth/user-repos`, {
-    headers: getAuthHeaders(userId),
+    headers: getAuthHeaders(),
+    credentials: 'include',
   });
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || 'Failed to fetch personal GitHub repositories');
+    throw new ApiRequestError(
+      data.error || 'Failed to fetch personal GitHub repositories',
+      res.status,
+      data.code
+    );
   }
-  const data = await res.json();
   return data.repos || [];
 }
 
 // Repositories API
-export async function fetchRepos(userId?: string): Promise<Repository[]> {
+export async function fetchRepos(): Promise<Repository[]> {
   const res = await fetch(`${API_BASE}/repos`, {
-    headers: getAuthHeaders(userId),
+    headers: getAuthHeaders(),
+    credentials: 'include',
   });
   if (!res.ok) throw new Error('Failed to fetch repositories');
   const data = await res.json();
@@ -69,36 +144,45 @@ export async function fetchRepos(userId?: string): Promise<Repository[]> {
 }
 
 export async function fetchRepo(id: string): Promise<Repository> {
-  const res = await fetch(`${API_BASE}/repos/${id}`);
-  if (!res.ok) throw new Error('Failed to fetch repository');
-  const data = await res.json();
+  const res = await fetch(`${API_BASE}/repos/${encodeURIComponent(id)}`, {
+    headers: getAuthHeaders(),
+    credentials: 'include',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiRequestError(data.error || 'Failed to fetch repository', res.status, data.code);
   return data.repository;
 }
 
 export async function importRepository(
   githubUrl: string,
-  branch?: string,
-  userId?: string
+  branch?: string
 ): Promise<{ repository: Repository; message: string }> {
   const res = await fetch(`${API_BASE}/repos/import`, {
     method: 'POST',
-    headers: getAuthHeaders(userId),
-    body: JSON.stringify({ githubUrl, branch, userId }),
+    headers: getAuthHeaders(),
+    credentials: 'include',
+    body: JSON.stringify({ githubUrl, branch }),
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to import repository');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiRequestError(data.error || 'Failed to import repository', res.status, data.code);
   return data;
 }
 
 export async function fetchRepoStatus(id: string): Promise<IngestionProgress> {
-  const res = await fetch(`${API_BASE}/repos/${id}/status`);
+  const res = await fetch(`${API_BASE}/repos/${encodeURIComponent(id)}/status`, {
+    headers: getAuthHeaders(),
+    credentials: 'include',
+  });
   if (!res.ok) throw new Error('Failed to fetch repository status');
   const data = await res.json();
   return data.progress;
 }
 
 export async function fetchRepoFiles(id: string): Promise<FileNode[]> {
-  const res = await fetch(`${API_BASE}/repos/${id}/files`);
+  const res = await fetch(`${API_BASE}/repos/${encodeURIComponent(id)}/files`, {
+    headers: getAuthHeaders(),
+    credentials: 'include',
+  });
   if (!res.ok) throw new Error('Failed to fetch files');
   const data = await res.json();
   return data.files || [];
@@ -108,16 +192,52 @@ export async function fetchRepoFile(
   id: string,
   filePath: string,
   branch: string = 'main',
-  userId?: string,
+  isPrivate: boolean = false,
   owner?: string,
   repoName?: string
 ): Promise<RepoFileContent> {
   const language = detectLanguageFromPath(filePath);
+  const encodedPath = filePath.split('/').map((s) => encodeURIComponent(s)).join('/');
 
-  // 1. jsDelivr Global Edge CDN (100% unblocked globally, sub-50ms latency)
-  if (owner && repoName) {
+  // Use authenticated backend first for private repos or signed-in users
+  if (isPrivate || getStoredToken()) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
     try {
-      const jsDelivrUrl = `https://cdn.jsdelivr.net/gh/${owner}/${repoName}@${branch}/${filePath}`;
+      const params = new URLSearchParams({ path: filePath });
+      if (branch) params.append('ref', branch);
+
+      const res = await fetch(`${API_BASE}/repos/${encodeURIComponent(id)}/file?${params.toString()}`, {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && typeof data.content === 'string') {
+        return data;
+      }
+      if (isPrivate || res.status === 401 || res.status === 403 || res.status === 404) {
+        throw new ApiRequestError(
+          data?.error || `Failed to load ${filePath}`,
+          res.status,
+          data?.code
+        );
+      }
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      if (isPrivate || err instanceof ApiRequestError) {
+        throw err;
+      }
+      console.warn('Backend file fetch failed, attempting public CDN fallback:', err);
+    }
+  }
+
+  // Public repository fallbacks (when guest mode or unauthenticated)
+  if (!isPrivate && owner && repoName) {
+    try {
+      const jsDelivrUrl = `https://cdn.jsdelivr.net/gh/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}@${encodeURIComponent(branch)}/${encodedPath}`;
       const cdnRes = await fetch(jsDelivrUrl);
       if (cdnRes.ok) {
         const text = await cdnRes.text();
@@ -133,17 +253,14 @@ export async function fetchRepoFile(
     } catch (cdnErr) {
       console.warn('jsDelivr CDN fetch error, falling back:', cdnErr);
     }
-  }
 
-  // 2. Direct GitHub REST API (always unblocked, works on public and token-authenticated repos)
-  if (owner && repoName) {
     try {
-      const apiUrl = `https://api.github.com/repos/${owner}/${repoName}/contents/${encodeURIComponent(filePath).replace(/%2F/g, '/')}?ref=${encodeURIComponent(branch)}`;
+      const apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
       const apiRes = await fetch(apiUrl);
       if (apiRes.ok) {
         const data = await apiRes.json();
         if (data && data.content && data.encoding === 'base64') {
-          const decoded = atob(data.content.replace(/\n/g, ''));
+          const decoded = decodeBase64Utf8(data.content);
           return {
             path: filePath,
             content: decoded,
@@ -159,36 +276,36 @@ export async function fetchRepoFile(
     }
   }
 
-  // 3. Backend API Endpoint (with 3s timeout)
+  // Final backend attempt for guest public repos
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
-
     const params = new URLSearchParams({ path: filePath });
     if (branch) params.append('ref', branch);
 
-    const res = await fetch(`${API_BASE}/repos/${id}/file?${params.toString()}`, {
-      headers: getAuthHeaders(userId),
+    const res = await fetch(`${API_BASE}/repos/${encodeURIComponent(id)}/file?${params.toString()}`, {
+      headers: getAuthHeaders(),
+      credentials: 'include',
       signal: controller.signal,
     });
     clearTimeout(timeoutId);
 
-    const text = await res.text();
-    let data: any;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = null;
-    }
-
+    const data = await res.json().catch(() => null);
     if (res.ok && data && typeof data.content === 'string') {
       return data;
     }
-  } catch (backendErr) {
-    console.warn('Backend file API call failed:', backendErr);
+    throw new ApiRequestError(
+      data?.error || `Unable to load ${filePath}. The file may have been moved, renamed, or deleted on GitHub.`,
+      res.status,
+      data?.code
+    );
+  } catch (err: any) {
+    clearTimeout(timeoutId);
+    if (err instanceof ApiRequestError) throw err;
+    throw new ApiRequestError(
+      `Unable to load ${filePath}. The file may have been moved, renamed, or deleted on GitHub.`
+    );
   }
-
-  throw new Error(`Unable to load ${filePath}. The file may have been moved, renamed, or deleted on GitHub.`);
 }
 
 function detectLanguageFromPath(filePath: string): string {
@@ -220,33 +337,45 @@ function detectLanguageFromPath(filePath: string): string {
   return map[ext] || 'text';
 }
 
-export async function fetchRepoSummary(id: string): Promise<string> {
-  const res = await fetch(`${API_BASE}/repos/${id}/summary`, {
+export async function fetchRepoSummary(id: string, refresh: boolean = false): Promise<string> {
+  const res = await fetch(`${API_BASE}/repos/${encodeURIComponent(id)}/summary`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: getAuthHeaders(),
+    credentials: 'include',
+    body: JSON.stringify({ refresh }),
   });
-  if (!res.ok) throw new Error('Failed to generate summary');
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiRequestError(data.error || 'Failed to generate summary', res.status, data.code);
   return data.summary || '';
 }
 
 export async function deleteRepository(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/repos/${id}`, {
+  const res = await fetch(`${API_BASE}/repos/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+    headers: getAuthHeaders(),
+    credentials: 'include',
   });
-  if (!res.ok) throw new Error('Failed to delete repository');
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new ApiRequestError(data.error || 'Failed to delete repository', res.status, data.code);
+  }
 }
 
 export async function fetchChatHistory(repositoryId: string): Promise<ChatMessage[]> {
-  const res = await fetch(`${API_BASE}/repos/${repositoryId}/chats`);
+  const res = await fetch(`${API_BASE}/repos/${encodeURIComponent(repositoryId)}/chats`, {
+    headers: getAuthHeaders(),
+    credentials: 'include',
+  });
   if (!res.ok) throw new Error('Failed to fetch chat history');
   const data = await res.json();
   return data.chats || [];
 }
 
 export async function clearChatHistory(repositoryId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/repos/${repositoryId}/chats`, {
+  const res = await fetch(`${API_BASE}/repos/${encodeURIComponent(repositoryId)}/chats`, {
     method: 'DELETE',
+    headers: getAuthHeaders(),
+    credentials: 'include',
   });
   if (!res.ok) throw new Error('Failed to clear chat history');
 }
@@ -257,7 +386,6 @@ export async function clearChatHistory(repositoryId: string): Promise<void> {
 export async function streamChat(
   repositoryId: string,
   message: string,
-  provider: 'groq' | 'gemini',
   onToken: (token: string) => void,
   onCitations: (citations: Citation[]) => void,
   onDone: () => void,
@@ -266,13 +394,14 @@ export async function streamChat(
   const controller = new AbortController();
 
   try {
+    const headers = getAuthHeaders();
+    headers['Accept'] = 'text/event-stream';
+
     const response = await fetch(`${API_BASE}/chat`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream',
-      },
-      body: JSON.stringify({ repositoryId, message, provider }),
+      headers,
+      credentials: 'include',
+      body: JSON.stringify({ repositoryId, message }),
       signal: controller.signal,
     });
 
@@ -290,6 +419,15 @@ export async function streamChat(
 
     const decoder = new TextDecoder();
     let buffer = '';
+    let currentEvent = 'message';
+    let doneCalled = false;
+
+    const finishOnce = () => {
+      if (!doneCalled) {
+        doneCalled = true;
+        onDone();
+      }
+    };
 
     (async () => {
       try {
@@ -301,19 +439,20 @@ export async function streamChat(
           const lines = buffer.split('\n');
           buffer = lines.pop() || '';
 
-          let currentEvent = 'message';
-
           for (const line of lines) {
             const trimmed = line.trim();
-            if (!trimmed) continue;
+            if (!trimmed) {
+              currentEvent = 'message';
+              continue;
+            }
 
             if (trimmed.startsWith('event:')) {
-              currentEvent = trimmed.replace('event:', '').trim();
+              currentEvent = trimmed.slice(6).trim();
               continue;
             }
 
             if (trimmed.startsWith('data:')) {
-              const dataStr = trimmed.replace('data:', '').trim();
+              const dataStr = trimmed.slice(5).trim();
               try {
                 const data = JSON.parse(dataStr);
                 if (currentEvent === 'citations') {
@@ -321,11 +460,11 @@ export async function streamChat(
                 } else if (currentEvent === 'token') {
                   if (data.token) onToken(data.token);
                 } else if (currentEvent === 'done') {
-                  onDone();
+                  finishOnce();
                 } else if (currentEvent === 'error') {
                   onError(data.error || 'Chat stream error');
                 }
-              } catch (e) {
+              } catch {
                 if (currentEvent === 'token') {
                   onToken(dataStr);
                 }
@@ -333,7 +472,7 @@ export async function streamChat(
             }
           }
         }
-        onDone();
+        finishOnce();
       } catch (err: any) {
         if (err.name !== 'AbortError') {
           onError(err.message || 'Stream read error');

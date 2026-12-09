@@ -75,7 +75,7 @@ export function highlightCodeWithLines(
 ): HighlightedLine[] {
   const rawLines = code.split('\n');
   const [startLine, endLine] = highlightRange || [0, 0];
-  const grammar = Prism.languages[lang] || Prism.languages.javascript || Prism.languages.markup;
+  const grammar = lang !== 'text' ? Prism.languages[lang] : undefined;
 
   return rawLines.map((rawLine, idx) => {
     const lineNumber = idx + 1;
@@ -88,6 +88,8 @@ export function highlightCodeWithLines(
     let lineHtml = '';
     if (!rawLine) {
       lineHtml = '&nbsp;';
+    } else if (!grammar) {
+      lineHtml = escapeHtml(rawLine);
     } else {
       try {
         lineHtml = Prism.highlight(rawLine, grammar, lang);

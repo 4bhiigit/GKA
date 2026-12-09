@@ -1,3 +1,4 @@
+import { config } from './config';
 import { GitHubService } from './services/github';
 import { CodeChunker } from './services/chunker';
 import { EmbeddingService } from './services/embedding';
@@ -5,6 +6,14 @@ import { VectorStoreService } from './services/vectorStore';
 import { LLMService } from './services/llm';
 import { RAGService } from './services/rag';
 import { prisma } from './db/prisma';
+import {
+  consumeOAuthState,
+  createOAuthState,
+  decryptSecret,
+  encryptSecret,
+  signSessionToken,
+  verifySessionToken,
+} from './utils/security';
 
 async function runAllTests() {
   console.log('====================================================');
@@ -36,7 +45,6 @@ async function runAllTests() {
       throw new Error('Created repo record mismatch');
     }
 
-    // Cleanup test record
     await prisma.repository.delete({ where: { id: testRepoId } });
     console.log('  ✅ Repository record deleted successfully');
     console.log('  PASSED: Database Test\n');
@@ -46,22 +54,38 @@ async function runAllTests() {
     failed++;
   }
 
-  // TEST 2: GitHub URL Parser
+  // TEST 2: GitHub URL Parser & SSRF Guard
   try {
-    console.log('[TEST 2] Testing GitHub URL Parser...');
-    const url1 = 'https://github.com/torvalds/linux.git';
-    const parsed1 = GitHubService.parseRepoUrl(url1);
+    console.log('[TEST 2] Testing GitHub URL Parser & SSRF validation...');
+    const parsed1 = GitHubService.parseRepoUrl('https://github.com/torvalds/linux.git');
     if (parsed1.owner !== 'torvalds' || parsed1.name !== 'linux') {
       throw new Error(`Parsed incorrectly: ${JSON.stringify(parsed1)}`);
     }
 
-    const url2 = 'https://github.com/facebook/react/';
-    const parsed2 = GitHubService.parseRepoUrl(url2);
+    const parsed2 = GitHubService.parseRepoUrl('https://github.com/facebook/react/');
     if (parsed2.owner !== 'facebook' || parsed2.name !== 'react') {
       throw new Error(`Parsed incorrectly: ${JSON.stringify(parsed2)}`);
     }
 
-    console.log('  ✅ Successfully parsed multiple URL variations');
+    const invalidUrls = [
+      'https://evil.com/torvalds/linux',
+      'https://user:pass@github.com/torvalds/linux',
+      'https://github.com/../evil',
+      'http://127.0.0.1:5000/github.com/a/b',
+    ];
+    for (const badUrl of invalidUrls) {
+      let threw = false;
+      try {
+        GitHubService.parseRepoUrl(badUrl);
+      } catch {
+        threw = true;
+      }
+      if (!threw) {
+        throw new Error(`Accepted disallowed URL: ${badUrl}`);
+      }
+    }
+
+    console.log('  ✅ Parsed valid GitHub URLs and rejected disallowed/SSRF URLs');
     console.log('  PASSED: GitHub URL Parser Test\n');
     passed++;
   } catch (err: any) {
@@ -112,8 +136,8 @@ export class UserController {
     const sampleText = 'function calculateTotal(price: number, tax: number): number { return price * (1 + tax); }';
     const vector = await EmbeddingService.embedText(sampleText);
 
-    if (!Array.isArray(vector) || vector.length === 0) {
-      throw new Error('Embedding service returned empty vector');
+    if (!Array.isArray(vector) || vector.length !== 768) {
+      throw new Error(`Expected 768-dim embedding vector, got ${vector?.length}`);
     }
     console.log(`  ✅ Generated vector with ${vector.length} dimensions`);
 
@@ -132,14 +156,12 @@ export class UserController {
     await VectorStoreService.upsertChunks(testRepoId, [testChunk], [vector]);
     console.log('  ✅ Upserted chunks to vector store');
 
-    // Query search
     const searchResults = await VectorStoreService.search(testRepoId, vector, 2);
     if (!searchResults || searchResults.length === 0) {
       throw new Error('Vector search returned 0 results for exact match vector');
     }
     console.log(`  ✅ Vector search returned match with score: ${searchResults[0].score.toFixed(4)} (File: ${searchResults[0].filePath})`);
 
-    // Cleanup
     await VectorStoreService.deleteRepositoryVectors(testRepoId);
     console.log('  ✅ Deleted test repository vectors');
     console.log('  PASSED: Embeddings & Vector Store Test\n');
@@ -152,10 +174,15 @@ export class UserController {
   // TEST 5: LLM Inference & Streaming
   try {
     console.log('[TEST 5] Testing LLM Chat & Summary Generation...');
+    const hasLiveLlmKey = !!config.geminiApiKey;
+
     const summary = await LLMService.generateSummary(
       'You are a concise test assistant.',
       'Explain in 5 words what GitHub Knowledge Assistant does.'
     );
+    if (hasLiveLlmKey && summary.startsWith('Summary generation unavailable')) {
+      throw new Error('Configured LLM key failed to generate summary');
+    }
     console.log(`  ✅ LLM generated response: "${summary.trim().slice(0, 100)}..."`);
 
     console.log('  Testing LLM Stream...');
@@ -169,6 +196,9 @@ export class UserController {
     for await (const token of stream) {
       tokenCount++;
       fullResponse += token;
+    }
+    if (hasLiveLlmKey && fullResponse.includes('Unable to reach Gemini inference')) {
+      throw new Error('Configured LLM key failed during streaming');
     }
     console.log(`  ✅ Stream received ${tokenCount} chunks: "${fullResponse.trim().slice(0, 80)}"`);
     console.log('  PASSED: LLM Inference Test\n');
@@ -202,6 +232,7 @@ export class UserController {
   // TEST 7: RAG Grounded Query & Citations Test
   try {
     console.log('[TEST 7] Testing RAG Grounded Query & Line Citations...');
+    const hasLiveLlmKey = !!config.geminiApiKey;
     const testRagRepoId = `test_rag_${Date.now()}`;
     const authCodeChunk = {
       id: `chunk_auth_${Date.now()}`,
@@ -237,6 +268,9 @@ export class UserController {
     for await (const chunk of ragResult.stream) {
       fullAnswer += chunk;
     }
+    if (hasLiveLlmKey && fullAnswer.includes('Unable to reach Gemini inference')) {
+      throw new Error('Configured LLM key failed during RAG query');
+    }
     console.log(`  ✅ RAG generated grounded response: "${fullAnswer.trim().slice(0, 100)}..."`);
 
     await VectorStoreService.deleteRepositoryVectors(testRagRepoId);
@@ -244,6 +278,46 @@ export class UserController {
     passed++;
   } catch (err: any) {
     console.error('  ❌ FAILED: RAG Grounded Query Test:', err.message);
+    failed++;
+  }
+
+  // TEST 8: Auth Security (Signed JWT, Token Encryption, OAuth CSRF State)
+  try {
+    console.log('[TEST 8] Testing Session Signing, AES-256-GCM Token Encryption & OAuth State...');
+    const token = signSessionToken({ id: 'usr_123', githubId: '999', username: 'octocat' });
+    const decoded = verifySessionToken(token);
+    if (!decoded || decoded.sub !== 'usr_123' || decoded.username !== 'octocat') {
+      throw new Error('Failed to verify valid session token');
+    }
+
+    const tampered = `${token.slice(0, -4)}aaaa`;
+    if (verifySessionToken(tampered) !== null) {
+      throw new Error('Accepted tampered session token');
+    }
+
+    const rawToken = 'gho_exampleSecretTokenValue12345';
+    const encrypted = encryptSecret(rawToken);
+    if (!encrypted.startsWith('enc:v1:') || encrypted.includes(rawToken)) {
+      throw new Error('Token was not encrypted properly');
+    }
+    const decrypted = decryptSecret(encrypted);
+    if (decrypted !== rawToken) {
+      throw new Error('Decrypted token mismatch');
+    }
+
+    const { state, nonce } = createOAuthState();
+    if (!consumeOAuthState(state, nonce)) {
+      throw new Error('Valid OAuth state rejected');
+    }
+    if (consumeOAuthState(state, nonce)) {
+      throw new Error('Replayed OAuth state was accepted');
+    }
+
+    console.log('  ✅ Session JWT sign/verify, tamper check, AES-256-GCM encryption, and single-use OAuth state passed');
+    console.log('  PASSED: Auth Security Test\n');
+    passed++;
+  } catch (err: any) {
+    console.error('  ❌ FAILED: Auth Security Test:', err.message);
     failed++;
   }
 
@@ -257,8 +331,7 @@ export class UserController {
   }
 }
 
-runAllTests().catch(err => {
+runAllTests().catch((err) => {
   console.error('Unexpected runner error:', err);
   process.exit(1);
 });
-

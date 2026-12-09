@@ -2,7 +2,19 @@
 
 import React, { useState } from 'react';
 import { Repository } from '../lib/types';
-import { FolderGit2, Trash2, ArrowRight, MessageSquare, Layers, FileCode2, Clock, CheckCircle2, AlertCircle, Loader2, Search } from 'lucide-react';
+import {
+  FolderGit2,
+  Trash2,
+  ArrowRight,
+  MessageSquare,
+  Layers,
+  FileCode2,
+  Clock,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  Search,
+} from 'lucide-react';
 
 interface RepoListProps {
   repositories: Repository[];
@@ -28,60 +40,102 @@ export const RepoList: React.FC<RepoListProps> = ({
 
   if (repositories.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center py-20 px-4 text-center">
-        <div className="w-14 h-14 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-white mb-4">
-          <FolderGit2 className="w-7 h-7" />
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-[#ededed]/[0.08]">
+          <div>
+            <h1 className="text-2xl font-medium text-ink-primary">
+              Repositories
+            </h1>
+            <p className="text-sm text-ink-secondary mt-1">
+              Index a GitHub codebase to browse its file tree and ask grounded questions
+            </p>
+          </div>
+          <button
+            onClick={onOpenImporter}
+            className="h-9 inline-flex items-center gap-2 px-4 rounded-lg bg-ink-primary hover:bg-white text-canvas text-xs font-medium transition-[background-color,transform] duration-150 ease-craft active:scale-[0.98] shrink-0"
+          >
+            <FolderGit2 className="w-4 h-4" strokeWidth={1.5} />
+            <span>Import repository</span>
+            <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
+          </button>
         </div>
-        <h3 className="text-base font-semibold text-white mb-1">
-          No repositories indexed yet
-        </h3>
-        <p className="text-xs text-zinc-400 max-w-sm mb-6">
-          Import any public GitHub repository to index its codebase and start chatting with it using RAG.
-        </p>
-        <button
-          onClick={onOpenImporter}
-          className="flex items-center gap-2 px-4 py-2 rounded-lg bg-white hover:bg-zinc-200 text-black font-medium transition-all text-xs active:scale-95 shadow-sm"
-        >
-          <FolderGit2 className="w-3.5 h-3.5" />
-          <span>Import Repository</span>
-          <ArrowRight className="w-3.5 h-3.5 ml-0.5" />
-        </button>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 rounded-2xl bg-card border border-[#ededed]/[0.08] p-6 space-y-4">
+            <div className="flex items-center gap-3">
+              <FolderGit2 className="w-5 h-5 text-ink-secondary" strokeWidth={1.5} />
+              <h2 className="text-base font-medium text-ink-primary">
+                No indexed repositories yet
+              </h2>
+            </div>
+            <p className="text-sm text-ink-secondary leading-relaxed max-w-xl">
+              Paste any public GitHub URL or choose one of the built-in benchmark repositories to build an embedded code index and open the split-pane citation viewer.
+            </p>
+            <div className="pt-2">
+              <button
+                onClick={onOpenImporter}
+                className="h-10 inline-flex items-center gap-2 px-4 rounded-lg bg-ink-primary hover:bg-white text-canvas text-sm font-medium transition-[background-color,transform] duration-150 ease-craft active:scale-[0.98]"
+              >
+                <span>Import first repository</span>
+                <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-card border border-[#ededed]/[0.08] p-6 space-y-3">
+            <h3 className="text-sm font-medium text-ink-primary">
+              Indexing pipeline
+            </h3>
+            <ul className="space-y-2 text-xs text-ink-secondary leading-relaxed">
+              <li className="flex items-center gap-2">
+                <span className="font-mono text-ink-muted">01</span>
+                <span>Fetch filtered source tree via GitHub API</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="font-mono text-ink-muted">02</span>
+                <span>Chunk files along class and function boundaries</span>
+              </li>
+              <li className="flex items-center gap-2">
+                <span className="font-mono text-ink-muted">03</span>
+                <span>Embed locally or via Gemini with line-range citations</span>
+              </li>
+            </ul>
+          </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-5">
-      {/* Header & Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-[#ededed]/[0.08]">
         <div>
-          <h2 className="text-base font-semibold text-white">
-            Indexed Repositories
-          </h2>
-          <p className="text-xs text-zinc-400">
-            Select a repository to open chat or inspect its codebase
+          <h1 className="text-2xl font-medium text-ink-primary">
+            Repositories
+          </h1>
+          <p className="text-sm text-ink-secondary mt-1">
+            Select a repository to inspect files and chat with the codebase
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" strokeWidth={1.5} />
             <input
               type="text"
-              placeholder="Search repos..."
+              placeholder="Search repositories"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full sm:w-48 bg-zinc-900 border border-zinc-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-zinc-500 transition-colors font-mono"
+              className="w-full sm:w-56 h-9 bg-card border border-[#ededed]/[0.08] focus:border-[#ededed]/25 rounded-lg pl-9 pr-3 text-xs text-ink-primary placeholder-ink-muted focus:outline-none transition-colors duration-150 ease-craft font-mono"
             />
           </div>
-          <span className="text-xs px-2.5 py-1 rounded-md bg-zinc-900 border border-zinc-800 text-zinc-400 font-mono">
-            {filteredRepos.length}
+          <span className="text-xs text-ink-muted font-mono tabular-nums">
+            {filteredRepos.length} total
           </span>
         </div>
       </div>
 
-      {/* Grid of Repositories */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredRepos.map((repo) => {
           let languagesObj: Record<string, number> = {};
           try {
@@ -97,79 +151,71 @@ export const RepoList: React.FC<RepoListProps> = ({
             <div
               key={repo.id}
               onClick={() => repo.status === 'ready' && onSelectRepo(repo)}
-              className={`bw-card rounded-xl p-4 flex flex-col justify-between ${
+              className={`rounded-xl bg-card border border-[#ededed]/[0.08] p-5 flex flex-col justify-between transition-[border-color,background-color] duration-150 ease-craft ${
                 repo.status === 'ready'
-                  ? 'cursor-pointer hover:border-zinc-500'
+                  ? 'cursor-pointer hover:border-[#ededed]/[0.18] hover:bg-[#1d1d20]'
                   : 'opacity-80'
               }`}
             >
-              {/* Card Header */}
               <div>
-                <div className="flex items-start justify-between gap-2 mb-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-black border border-zinc-800 flex items-center justify-center text-zinc-300 shrink-0">
-                      <FolderGit2 className="w-4 h-4" />
+                <div className="flex items-start justify-between gap-3 mb-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-deep border border-[#ededed]/[0.08] flex items-center justify-center text-ink-secondary shrink-0">
+                      <FolderGit2 className="w-4 h-4" strokeWidth={1.5} />
                     </div>
                     <div className="min-w-0">
-                      <h4 className="font-semibold text-white text-xs truncate">
+                      <h4 className="font-medium text-ink-primary text-sm truncate">
                         {repo.name}
                       </h4>
-                      <p className="text-[10px] text-zinc-500 font-mono truncate">
+                      <p className="text-xs text-ink-muted font-mono truncate">
                         {repo.owner}
                       </p>
                     </div>
                   </div>
 
-                  {/* Status Badge */}
                   <div className="shrink-0">
                     {repo.status === 'ready' && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
-                        <CheckCircle2 className="w-2.5 h-2.5 text-white" />
+                      <span className="inline-flex items-center gap-1.5 text-xs font-mono text-ink-secondary">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-semantic-positive" strokeWidth={1.5} />
                         Ready
                       </span>
                     )}
                     {repo.status === 'indexing' && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
-                        <Loader2 className="w-2.5 h-2.5 animate-spin text-white" />
+                      <span className="inline-flex items-center gap-1.5 text-xs font-mono text-ink-secondary">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-ink-primary" strokeWidth={1.5} />
                         Indexing
                       </span>
                     )}
                     {repo.status === 'failed' && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-zinc-900 border border-red-900 text-red-400">
-                        <AlertCircle className="w-2.5 h-2.5" />
+                      <span className="inline-flex items-center gap-1.5 text-xs font-mono text-semantic-negative">
+                        <AlertCircle className="w-3.5 h-3.5" strokeWidth={1.5} />
                         Failed
                       </span>
                     )}
                   </div>
                 </div>
 
-                <p className="text-[11px] text-zinc-400 line-clamp-2 min-h-[2rem] mb-3">
-                  {repo.description || 'No repository description available.'}
+                <p className="text-xs text-ink-secondary line-clamp-2 min-h-[2.25rem] mb-4 leading-relaxed">
+                  {repo.description || 'No description provided'}
                 </p>
 
-                {/* Stats */}
-                <div className="grid grid-cols-2 gap-2 py-2 border-y border-zinc-900 mb-3 text-[11px] text-zinc-400">
-                  <div className="flex items-center gap-1.5">
-                    <FileCode2 className="w-3.5 h-3.5 text-zinc-500" />
-                    <span>
-                      <strong className="text-zinc-200">{repo.fileCount}</strong> files
-                    </span>
+                <div className="grid grid-cols-2 gap-3 py-3 border-y border-[#ededed]/[0.08] mb-3 text-xs text-ink-secondary font-mono tabular-nums">
+                  <div className="flex items-center gap-2">
+                    <FileCode2 className="w-4 h-4 text-ink-muted shrink-0" strokeWidth={1.5} />
+                    <span>{repo.fileCount} {repo.fileCount === 1 ? 'file' : 'files'}</span>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-zinc-500" />
-                    <span>
-                      <strong className="text-zinc-200">{repo.chunkCount}</strong> chunks
-                    </span>
+                  <div className="flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-ink-muted shrink-0" strokeWidth={1.5} />
+                    <span>{repo.chunkCount} {repo.chunkCount === 1 ? 'chunk' : 'chunks'}</span>
                   </div>
                 </div>
 
-                {/* Languages */}
                 {topLanguages.length > 0 && (
-                  <div className="flex items-center gap-1 flex-wrap mb-3">
+                  <div className="flex items-center gap-2 flex-wrap mb-4">
                     {topLanguages.map((lang) => (
                       <span
                         key={lang}
-                        className="text-[9px] uppercase font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
+                        className="text-xs font-mono px-2 py-0.5 rounded-[4px] bg-deep border border-[#ededed]/[0.08] text-ink-muted"
                       >
                         .{lang}
                       </span>
@@ -178,28 +224,27 @@ export const RepoList: React.FC<RepoListProps> = ({
                 )}
               </div>
 
-              {/* Card Footer */}
-              <div className="flex items-center justify-between pt-1 text-[10px]">
-                <div className="flex items-center gap-1 text-zinc-500">
-                  <Clock className="w-3 h-3" />
+              <div className="flex items-center justify-between pt-2 text-xs">
+                <div className="flex items-center gap-2 text-ink-muted font-mono tabular-nums">
+                  <Clock className="w-3.5 h-3.5" strokeWidth={1.5} />
                   <span>{new Date(repo.createdAt).toLocaleDateString()}</span>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <button
                     onClick={(e) => onDeleteRepo(repo.id, e)}
-                    className="p-1 rounded text-zinc-500 hover:text-white hover:bg-zinc-800 transition-colors"
+                    className="w-8 h-8 flex items-center justify-center rounded-lg text-ink-muted hover:text-semantic-negative hover:bg-raised transition-colors duration-150 ease-craft"
                     title="Delete repository"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4" strokeWidth={1.5} />
                   </button>
                   {repo.status === 'ready' && (
                     <button
                       onClick={() => onSelectRepo(repo)}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded bg-white text-black hover:bg-zinc-200 text-[11px] font-medium transition-all"
+                      className="h-8 flex items-center gap-2 px-3 rounded-lg bg-ink-primary text-canvas hover:bg-white text-xs font-medium transition-colors duration-150 ease-craft"
                     >
-                      <MessageSquare className="w-3 h-3" />
-                      <span>Chat</span>
+                      <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      <span>Open</span>
                     </button>
                   )}
                 </div>

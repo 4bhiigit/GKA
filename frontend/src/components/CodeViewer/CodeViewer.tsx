@@ -7,9 +7,7 @@ import {
   Check,
   ExternalLink,
   AlertCircle,
-  RefreshCw,
   EyeOff,
-  Code2,
   Maximize2,
   Minimize2,
   X,
@@ -26,7 +24,7 @@ interface CodeViewerProps {
   filePath: string;
   highlightLines?: [number, number];
   githubUrl?: string;
-  userId?: string;
+  isPrivate?: boolean;
   onClose?: () => void;
   isExpanded?: boolean;
   onToggleExpand?: () => void;
@@ -40,7 +38,7 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
   filePath,
   highlightLines,
   githubUrl,
-  userId,
+  isPrivate = false,
   onClose,
   isExpanded = false,
   onToggleExpand,
@@ -55,13 +53,12 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const targetLineRef = useRef<HTMLDivElement>(null);
 
-  // 1. Fetch file content when repoId or filePath changes
   useEffect(() => {
     let isCancelled = false;
     setIsLoading(true);
     setError(null);
 
-    fetchRepoFile(repoId, filePath, defaultBranch, userId, owner, repoName)
+    fetchRepoFile(repoId, filePath, defaultBranch, isPrivate, owner, repoName)
       .then((data) => {
         if (!isCancelled) {
           setFileData(data);
@@ -89,9 +86,8 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
     return () => {
       isCancelled = true;
     };
-  }, [repoId, filePath, defaultBranch, userId, owner, repoName]);
+  }, [repoId, filePath, defaultBranch, isPrivate, owner, repoName]);
 
-  // 2. Re-highlight if highlightLines range changes
   useEffect(() => {
     if (fileData && !fileData.isBinary && fileData.content) {
       const lang = fileData.language || detectLanguageFromPath(filePath);
@@ -100,7 +96,6 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
     }
   }, [highlightLines, fileData, filePath]);
 
-  // 3. Auto-scroll to the first highlighted line smoothly
   useEffect(() => {
     if (!isLoading && highlightLines && highlightLines[0] > 0) {
       const timer = setTimeout(() => {
@@ -143,175 +138,147 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
     : `https://github.com/${owner}/${repoName}/blob/${defaultBranch}/${filePath}`;
 
   return (
-    <div className="h-full flex flex-col bg-[#090a0f] text-zinc-200 border-l border-zinc-800 relative overflow-hidden select-text">
-      {/* Code Header Bar */}
-      <div className="flex items-center justify-between px-4 py-2.5 bg-[#0e1017] border-b border-zinc-800/90 shrink-0">
-        {/* Left: Breadcrumbs and Citation Badge */}
+    <div className="h-full flex flex-col bg-canvas text-ink-primary relative overflow-hidden select-text">
+      {/* Header */}
+      <div className="h-12 flex items-center justify-between px-4 bg-deep border-b border-[#ededed]/[0.08] shrink-0 gap-3">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-6 h-6 rounded bg-zinc-800/80 border border-zinc-700/60 flex items-center justify-center text-zinc-300 shrink-0">
-            <FileCode className="w-3.5 h-3.5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-mono font-semibold text-white truncate max-w-[220px] sm:max-w-[340px]">
-                {filePath}
-              </span>
-              {highlightLines && highlightLines[0] > 0 && (
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
-                  L{highlightLines[0]}-{highlightLines[1]}
-                </span>
-              )}
-            </div>
-          </div>
+          <FileCode className="w-4 h-4 text-ink-muted shrink-0" strokeWidth={1.5} />
+          <span className="text-xs font-mono font-medium text-ink-primary truncate max-w-[260px] sm:max-w-[360px]">
+            {filePath}
+          </span>
+          {highlightLines && highlightLines[0] > 0 && (
+            <span className="text-xs font-mono tabular-nums px-2 py-0.5 rounded-[4px] bg-raised text-ink-primary border border-[#ededed]/[0.10] shrink-0">
+              L{highlightLines[0]}–{highlightLines[1]}
+            </span>
+          )}
         </div>
 
-        {/* Right: Actions */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Copy snippet button (if highlighted) */}
+        <div className="flex items-center gap-2 shrink-0">
           {highlightLines && highlightLines[0] > 0 && (
             <button
               onClick={handleCopySnippet}
-              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] bg-zinc-800/70 hover:bg-zinc-700 text-zinc-300 hover:text-white border border-zinc-700/60 transition-colors"
+              className="h-8 flex items-center gap-2 px-3 rounded-lg text-xs bg-card hover:bg-raised text-ink-secondary hover:text-ink-primary border border-[#ededed]/[0.08] transition-colors duration-150 ease-craft focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
               title="Copy cited lines"
             >
               {copiedSnippet ? (
                 <>
-                  <Check className="w-3 h-3 text-emerald-400" />
-                  <span className="hidden sm:inline">Snippet Copied</span>
+                  <Check className="w-4 h-4 text-semantic-positive" strokeWidth={1.5} />
+                  <span className="hidden sm:inline">Copied</span>
                 </>
               ) : (
                 <>
-                  <Copy className="w-3 h-3" />
-                  <span className="hidden sm:inline">Copy Cited</span>
+                  <Copy className="w-4 h-4 text-ink-muted" strokeWidth={1.5} />
+                  <span className="hidden sm:inline">Copy cited</span>
                 </>
               )}
             </button>
           )}
 
-          {/* Copy full file button */}
           <button
             onClick={handleCopyFull}
-            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] bg-zinc-800/70 hover:bg-zinc-700 text-zinc-300 hover:text-white border border-zinc-700/60 transition-colors"
-            title="Copy whole file"
+            className="h-8 flex items-center gap-2 px-3 rounded-lg text-xs bg-card hover:bg-raised text-ink-secondary hover:text-ink-primary border border-[#ededed]/[0.08] transition-colors duration-150 ease-craft focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+            title="Copy full file"
           >
             {copied ? (
               <>
-                <Check className="w-3 h-3 text-emerald-400" />
+                <Check className="w-4 h-4 text-semantic-positive" strokeWidth={1.5} />
                 <span className="hidden sm:inline">Copied</span>
               </>
             ) : (
               <>
-                <Copy className="w-3 h-3" />
-                <span className="hidden sm:inline">Copy File</span>
+                <Copy className="w-4 h-4 text-ink-muted" strokeWidth={1.5} />
+                <span className="hidden sm:inline">Copy file</span>
               </>
             )}
           </button>
 
-          {/* Open on GitHub */}
           <a
             href={externalGitHubUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="p-1.5 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 border border-transparent hover:border-zinc-700 transition-colors"
-            title="Open in GitHub"
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-ink-muted hover:text-ink-primary hover:bg-raised transition-colors duration-150 ease-craft focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+            title="Open on GitHub"
           >
-            <ExternalLink className="w-3.5 h-3.5" />
+            <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
           </a>
 
-          {/* Full-screen expand toggle */}
           {onToggleExpand && (
             <button
               onClick={onToggleExpand}
-              className="p-1.5 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 border border-transparent hover:border-zinc-700 transition-colors hidden sm:block"
+              className="w-8 h-8 hidden sm:flex items-center justify-center rounded-lg text-ink-muted hover:text-ink-primary hover:bg-raised transition-colors duration-150 ease-craft focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
               title={isExpanded ? 'Collapse viewer' : 'Expand viewer'}
             >
-              {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              {isExpanded ? <Minimize2 className="w-4 h-4" strokeWidth={1.5} /> : <Maximize2 className="w-4 h-4" strokeWidth={1.5} />}
             </button>
           )}
 
-          {/* Close Panel Button */}
           {onClose && (
             <button
               onClick={onClose}
-              className="p-1.5 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 border border-transparent hover:border-zinc-700 transition-colors"
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-ink-muted hover:text-ink-primary hover:bg-raised transition-colors duration-150 ease-craft focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
               title="Close viewer"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" strokeWidth={1.5} />
             </button>
           )}
         </div>
       </div>
 
-      {/* Code Viewer Body */}
-      <div ref={containerRef} className="flex-1 overflow-auto bg-[#0a0c10] font-mono text-xs">
+      {/* Body */}
+      <div ref={containerRef} className="flex-1 overflow-auto bg-canvas font-mono text-[13px] leading-6">
         {isLoading ? (
-          /* Loading Skeleton */
-          <div className="p-4 space-y-2.5 animate-pulse">
-            <div className="h-4 bg-zinc-800/80 rounded w-1/3" />
-            <div className="h-4 bg-zinc-800/60 rounded w-2/3" />
-            <div className="h-4 bg-zinc-800/50 rounded w-1/2" />
-            <div className="h-4 bg-zinc-800/70 rounded w-4/5" />
-            <div className="h-4 bg-zinc-800/60 rounded w-3/5" />
-            <div className="h-4 bg-zinc-800/80 rounded w-2/5" />
-            <div className="h-4 bg-zinc-800/40 rounded w-3/4" />
-            <div className="h-4 bg-zinc-800/70 rounded w-1/2" />
+          <div className="p-6 space-y-3">
+            <div className="h-4 bg-card rounded w-1/3" />
+            <div className="h-4 bg-card rounded w-2/3" />
+            <div className="h-4 bg-card rounded w-1/2" />
+            <div className="h-4 bg-card rounded w-4/5" />
+            <div className="h-4 bg-card rounded w-3/5" />
+            <div className="h-4 bg-card rounded w-2/5" />
           </div>
         ) : error ? (
-          /* Error State */
-          <div className="p-8 text-center max-w-md mx-auto my-12 space-y-4 bg-zinc-900/60 border border-zinc-800 rounded-xl">
-            <div className="w-10 h-10 rounded-full bg-red-500/10 border border-red-500/20 mx-auto flex items-center justify-center text-red-400">
-              <AlertCircle className="w-5 h-5" />
-            </div>
+          <div className="p-6 text-center max-w-md mx-auto my-12 space-y-4 bg-card border border-[#ededed]/[0.08] rounded-xl">
+            <AlertCircle className="w-5 h-5 text-semantic-negative mx-auto" strokeWidth={1.5} />
             <div className="space-y-1">
-              <h4 className="text-sm font-semibold text-white">
+              <h4 className="text-sm font-medium text-ink-primary">
                 {error.code === 'FILE_NOT_FOUND'
-                  ? 'File Not Found on GitHub'
+                  ? 'File not found on GitHub'
                   : error.code === 'RATE_LIMIT_OR_FORBIDDEN'
-                  ? 'GitHub Rate Limit / Access Issue'
-                  : 'Unable to Load File'}
+                  ? 'GitHub access rate-limited'
+                  : 'Unable to load file'}
               </h4>
-              <p className="text-xs text-zinc-400 leading-relaxed">{error.message}</p>
+              <p className="text-xs text-ink-secondary leading-relaxed">{error.message}</p>
             </div>
-            {error.code === 'FILE_NOT_FOUND' && (
-              <p className="text-[11px] text-zinc-500">
-                This file may have been moved or renamed in a recent commit. Re-indexing the repository will update all citations.
-              </p>
-            )}
             <a
               href={externalGitHubUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-white transition-colors"
+              className="inline-flex h-9 items-center gap-2 px-3 rounded-lg bg-raised hover:bg-[#2c2c30] text-xs font-medium text-ink-primary border border-[#ededed]/[0.08] transition-colors duration-150 ease-craft"
             >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Check on GitHub</span>
+              <ExternalLink className="w-4 h-4 text-ink-muted" strokeWidth={1.5} />
+              <span>View on GitHub</span>
             </a>
           </div>
         ) : fileData?.isBinary ? (
-          /* Binary file state */
-          <div className="p-8 text-center max-w-md mx-auto my-12 space-y-4 bg-zinc-900/60 border border-zinc-800 rounded-xl">
-            <div className="w-10 h-10 rounded-full bg-amber-500/10 border border-amber-500/20 mx-auto flex items-center justify-center text-amber-400">
-              <EyeOff className="w-5 h-5" />
-            </div>
+          <div className="p-6 text-center max-w-md mx-auto my-12 space-y-4 bg-card border border-[#ededed]/[0.08] rounded-xl">
+            <EyeOff className="w-5 h-5 text-ink-muted mx-auto" strokeWidth={1.5} />
             <div className="space-y-1">
-              <h4 className="text-sm font-semibold text-white">Binary File Preview</h4>
-              <p className="text-xs text-zinc-400">
-                This file is a binary/media asset ({filePath.split('.').pop()?.toUpperCase()}) and cannot be rendered as text code.
+              <h4 className="text-sm font-medium text-ink-primary">Binary file</h4>
+              <p className="text-xs text-ink-secondary">
+                {filePath.split('.').pop()?.toUpperCase()} assets cannot be rendered as source text.
               </p>
             </div>
             <a
               href={externalGitHubUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-zinc-200 text-black font-semibold text-xs transition-colors"
+              className="inline-flex h-9 items-center gap-2 px-4 rounded-lg bg-ink-primary hover:bg-white text-canvas font-medium text-xs transition-colors duration-150 ease-craft"
             >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>View Raw on GitHub</span>
+              <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
+              <span>Open on GitHub</span>
             </a>
           </div>
         ) : (
-          /* Shiki Highlighted Code Grid */
-          <div className="min-w-full py-2 font-mono text-[12px] leading-relaxed">
+          <div className="min-w-full py-2">
             {highlightedLines.map((line) => {
               const isTargetLine = highlightLines && highlightLines[0] === line.lineNumber;
 
@@ -320,26 +287,24 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
                   key={line.lineNumber}
                   id={`code-line-${line.lineNumber}`}
                   ref={isTargetLine ? targetLineRef : undefined}
-                  className={`flex items-start transition-colors duration-150 group ${
+                  className={`flex items-start transition-colors duration-150 ease-craft group ${
                     line.isHighlighted
-                      ? 'bg-amber-500/15 border-l-2 border-amber-400'
-                      : 'hover:bg-zinc-800/40 border-l-2 border-transparent'
+                      ? 'bg-raised border-l-2 border-[#ededed]'
+                      : 'hover:bg-card border-l-2 border-transparent'
                   }`}
                 >
-                  {/* Line Gutter */}
                   <div
-                    className={`w-12 sm:w-14 px-2 py-0.5 text-right select-none shrink-0 font-mono text-[11px] ${
+                    className={`w-14 px-3 py-0.5 text-right select-none shrink-0 font-mono text-xs tabular-nums ${
                       line.isHighlighted
-                        ? 'text-amber-300 font-bold bg-amber-500/10'
-                        : 'text-zinc-600 group-hover:text-zinc-400'
+                        ? 'text-ink-primary font-medium'
+                        : 'text-ink-muted group-hover:text-ink-secondary'
                     }`}
                   >
                     {line.lineNumber}
                   </div>
 
-                  {/* Line Code Content */}
                   <div
-                    className="flex-1 px-3 py-0.5 whitespace-pre overflow-x-auto text-zinc-200"
+                    className="flex-1 px-3 py-0.5 whitespace-pre overflow-x-auto text-ink-primary"
                     dangerouslySetInnerHTML={{ __html: line.html }}
                   />
                 </div>
@@ -349,22 +314,14 @@ export const CodeViewer: React.FC<CodeViewerProps> = ({
         )}
       </div>
 
-      {/* Footer Info Bar */}
+      {/* Footer */}
       {fileData && !isLoading && !error && (
-        <div className="px-3.5 py-1.5 bg-[#090b10] border-t border-zinc-800/80 flex items-center justify-between text-[11px] text-zinc-500 shrink-0 font-mono">
-          <div className="flex items-center gap-3">
-            <span>
-              Lines: <strong className="text-zinc-300">{highlightedLines.length}</strong>
-            </span>
-            <span>
-              Size: <strong className="text-zinc-300">{(fileData.size / 1024).toFixed(1)} KB</strong>
-            </span>
+        <div className="h-9 px-4 bg-deep border-t border-[#ededed]/[0.08] flex items-center justify-between text-xs text-ink-muted shrink-0 font-mono tabular-nums">
+          <div className="flex items-center gap-4">
+            <span>{highlightedLines.length} lines</span>
+            <span>{(fileData.size / 1024).toFixed(1)} KB</span>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="uppercase text-[10px] px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-              {fileData.language || 'text'}
-            </span>
-          </div>
+          <span className="text-ink-secondary">{fileData.language || 'text'}</span>
         </div>
       )}
     </div>

@@ -95,21 +95,24 @@ export class VectorStoreService {
       }
     }
 
-    // Embedded Vector Storage implementation
+    // Embedded Vector Storage implementation (deduplicate by chunk id)
     const repoFile = path.join(this.STORAGE_DIR, `repo_${repositoryId}.json`);
-    let storedItems: StoredVectorItem[] = [];
+    const itemMap = new Map<string, StoredVectorItem>();
 
     if (fs.existsSync(repoFile)) {
       try {
         const data = fs.readFileSync(repoFile, 'utf-8');
-        storedItems = JSON.parse(data);
+        const existing: StoredVectorItem[] = JSON.parse(data);
+        for (const item of existing) {
+          itemMap.set(item.id, item);
+        }
       } catch {
-        storedItems = [];
+        itemMap.clear();
       }
     }
 
     chunks.forEach((chunk, index) => {
-      storedItems.push({
+      itemMap.set(chunk.id, {
         id: chunk.id,
         repositoryId: chunk.repositoryId,
         filePath: chunk.filePath,
@@ -121,7 +124,7 @@ export class VectorStoreService {
       });
     });
 
-    fs.writeFileSync(repoFile, JSON.stringify(storedItems), 'utf-8');
+    fs.writeFileSync(repoFile, JSON.stringify(Array.from(itemMap.values())), 'utf-8');
   }
 
   /**

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { exchangeGitHubCode } from '../../../lib/api';
+import { exchangeGitHubCode, setStoredSession } from '../../../lib/api';
 import { Loader2, AlertCircle } from 'lucide-react';
 
 function CallbackContent() {
@@ -12,22 +12,28 @@ function CallbackContent() {
   const executedRef = useRef(false);
 
   useEffect(() => {
-    const code = searchParams.get('code');
-
-    if (!code) {
-      setError('No authorization code provided in URL');
+    const oauthError = searchParams.get('error');
+    const oauthErrorDesc = searchParams.get('error_description');
+    if (oauthError) {
+      setError(oauthErrorDesc || `GitHub authorization error: ${oauthError}`);
       return;
     }
 
-    // Prevent duplicate exchange in React StrictMode
+    const code = searchParams.get('code');
+    const state = searchParams.get('state');
+
+    if (!code || !state) {
+      setError('Invalid OAuth callback: missing authorization code or state');
+      return;
+    }
+
     if (executedRef.current) return;
     executedRef.current = true;
 
-    exchangeGitHubCode(code)
+    exchangeGitHubCode(code, state)
       .then((data) => {
-        if (data.user?.id) {
-          localStorage.setItem('gka_user_id', data.user.id);
-          localStorage.setItem('gka_user', JSON.stringify(data.user));
+        if (data.user?.id && data.token) {
+          setStoredSession(data.token, data.user);
         }
         router.replace('/');
       })
@@ -38,35 +44,35 @@ function CallbackContent() {
   }, [searchParams, router]);
 
   return (
-    <div className="w-full max-w-sm bg-zinc-900 border border-zinc-800 rounded-2xl p-6 text-center shadow-2xl">
+    <div className="w-full max-w-sm bg-card border border-[#ededed]/[0.12] rounded-2xl p-6 text-center animate-modal-enter">
       {!error ? (
         <div className="space-y-4">
-          <div className="w-12 h-12 rounded-xl bg-zinc-800 border border-zinc-700 mx-auto flex items-center justify-center text-white">
-            <Loader2 className="w-6 h-6 animate-spin" />
+          <div className="w-10 h-10 rounded-lg bg-deep border border-[#ededed]/[0.08] mx-auto flex items-center justify-center text-ink-primary">
+            <Loader2 className="w-5 h-5 animate-spin" strokeWidth={1.5} />
           </div>
-          <h2 className="text-base font-semibold text-white">
+          <h2 className="text-base font-medium text-ink-primary">
             Authenticating with GitHub
           </h2>
-          <p className="text-xs text-zinc-400">
-            Connecting your profile and private repositories...
+          <p className="text-xs text-ink-secondary">
+            Verifying OAuth session and loading repositories
           </p>
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="w-12 h-12 rounded-xl bg-red-950 border border-red-800 mx-auto flex items-center justify-center text-red-400">
-            <AlertCircle className="w-6 h-6" />
+          <div className="w-10 h-10 rounded-lg bg-deep border border-semantic-negative/30 mx-auto flex items-center justify-center text-semantic-negative">
+            <AlertCircle className="w-5 h-5" strokeWidth={1.5} />
           </div>
-          <h2 className="text-base font-semibold text-white">
-            Authentication Failed
+          <h2 className="text-base font-medium text-ink-primary">
+            Authentication failed
           </h2>
-          <p className="text-xs text-red-300">
+          <p className="text-xs text-ink-secondary">
             {error}
           </p>
           <button
             onClick={() => router.push('/')}
-            className="px-4 py-2 text-xs font-medium rounded-lg bg-white text-black hover:bg-zinc-200 transition-all"
+            className="h-9 px-4 text-xs font-medium rounded-lg bg-ink-primary text-canvas hover:bg-white transition-colors duration-150 ease-craft"
           >
-            Return Home
+            Return home
           </button>
         </div>
       )}
@@ -76,12 +82,12 @@ function CallbackContent() {
 
 export default function AuthCallbackPage() {
   return (
-    <div className="min-h-screen bg-black text-white flex flex-col items-center justify-center p-4">
+    <div className="min-h-screen bg-canvas text-ink-primary flex flex-col items-center justify-center p-4">
       <Suspense
         fallback={
-          <div className="w-full max-w-sm bg-zinc-900 border border-zinc-800 rounded-2xl p-6 text-center">
-            <Loader2 className="w-6 h-6 animate-spin mx-auto text-white" />
-            <p className="text-xs text-zinc-400 mt-2">Loading authentication...</p>
+          <div className="w-full max-w-sm bg-card border border-[#ededed]/[0.08] rounded-2xl p-6 text-center">
+            <Loader2 className="w-5 h-5 animate-spin mx-auto text-ink-primary" strokeWidth={1.5} />
+            <p className="text-xs text-ink-secondary mt-3">Loading authentication</p>
           </div>
         }
       >

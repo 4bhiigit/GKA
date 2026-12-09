@@ -25,7 +25,7 @@ model Repository {
   id             String   @id @default(cuid())
   userId         String?
   user           User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  githubUrl      String   @unique
+  githubUrl      String
   owner          String
   name           String
   defaultBranch  String   @default("main")
@@ -43,6 +43,9 @@ model Repository {
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   chats          Chat[]
+
+  @@index([githubUrl])
+  @@index([userId])
 }
 
 model Chat {

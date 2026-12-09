@@ -41,25 +41,24 @@ export const CodeViewerTabs: React.FC<CodeViewerTabsProps> = ({
       case 'cs':
       case 'rb':
       case 'php':
-        return <FileCode className="w-3.5 h-3.5 text-blue-400 shrink-0" />;
+        return <FileCode className="w-4 h-4 text-ink-muted shrink-0" strokeWidth={1.5} />;
       case 'json':
       case 'yaml':
       case 'yml':
       case 'toml':
-        return <Braces className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
+        return <Braces className="w-4 h-4 text-ink-muted shrink-0" strokeWidth={1.5} />;
       case 'md':
       case 'txt':
       case 'markdown':
-        return <FileText className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
+        return <FileText className="w-4 h-4 text-ink-muted shrink-0" strokeWidth={1.5} />;
       default:
-        return <File className="w-3.5 h-3.5 text-zinc-400 shrink-0" />;
+        return <File className="w-4 h-4 text-ink-muted shrink-0" strokeWidth={1.5} />;
     }
   };
 
   return (
-    <div className="flex items-center justify-between bg-[#0d0e11] border-b border-zinc-800/80 px-1 select-none overflow-x-auto no-scrollbar">
-      {/* Tabs list */}
-      <div className="flex items-center gap-1 min-w-0 py-1">
+    <div className="flex items-center justify-between bg-deep border-b border-[#ededed]/[0.08] px-2 py-2 select-none overflow-x-auto no-scrollbar gap-2">
+      <div className="flex items-center gap-1 min-w-0">
         {tabs.map((tab) => {
           const isActive = tab.path === activeTabPath;
           const fileName = tab.path.split('/').pop() || tab.path;
@@ -69,42 +68,40 @@ export const CodeViewerTabs: React.FC<CodeViewerTabsProps> = ({
               key={tab.path}
               onClick={() => onSelectTab(tab.path)}
               title={tab.path}
-              className={`group relative flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-mono cursor-pointer transition-all border ${
+              className={`group relative h-8 flex items-center gap-2 px-3 rounded-[6px] text-xs font-mono cursor-pointer transition-colors duration-150 ease-craft border ${
                 isActive
-                  ? 'bg-zinc-900 text-zinc-100 border-zinc-700/80 shadow-sm font-semibold'
-                  : 'bg-transparent text-zinc-400 border-transparent hover:bg-zinc-900/50 hover:text-zinc-300'
+                  ? 'bg-raised text-ink-primary border-[#ededed]/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.10)] font-medium'
+                  : 'bg-transparent text-ink-muted border-transparent hover:bg-card hover:text-ink-secondary'
               }`}
             >
               {getTabIcon(tab.path)}
-              <span className="truncate max-w-[130px]">{fileName}</span>
+              <span className="truncate max-w-[140px]">{fileName}</span>
 
               {tab.highlightLines && tab.highlightLines[0] > 0 && (
-                <span className="text-[9px] px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                  L{tab.highlightLines[0]}-{tab.highlightLines[1]}
+                <span className="text-xs font-mono tabular-nums px-1.5 py-0.5 rounded-[4px] bg-card text-ink-secondary border border-[#ededed]/[0.08]">
+                  :{tab.highlightLines[0]}–{tab.highlightLines[1]}
                 </span>
               )}
 
-              {/* Close Tab Button */}
               <button
                 onClick={(e) => onCloseTab(tab.path, e)}
-                className="p-0.5 rounded-md hover:bg-zinc-800 text-zinc-500 hover:text-zinc-200 transition-colors opacity-60 group-hover:opacity-100 ml-0.5"
+                className="w-5 h-5 flex items-center justify-center rounded-[4px] hover:bg-card text-ink-muted hover:text-ink-primary transition-colors duration-150 ease-craft"
                 title="Close tab"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3.5 h-3.5" strokeWidth={1.5} />
               </button>
             </div>
           );
         })}
       </div>
 
-      {/* Close All Action */}
       {tabs.length > 2 && onCloseAll && (
         <button
           onClick={onCloseAll}
-          className="text-[10px] text-zinc-500 hover:text-zinc-300 px-2 py-1 transition-colors shrink-0"
+          className="text-xs text-ink-muted hover:text-ink-primary px-2 py-1 rounded-[6px] hover:bg-card transition-colors duration-150 ease-craft shrink-0"
           title="Close all tabs"
         >
-          Close All
+          Close all
         </button>
       )}
     </div>

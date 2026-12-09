@@ -1,4 +1,5 @@
 import axios from 'axios';
+import crypto from 'crypto';
 import { config } from '../config';
 import { RepoFile } from '../types';
 
@@ -11,6 +12,9 @@ export interface GitHubRepoMetadata {
   stars: number;
   isPrivate: boolean;
 }
+
+const VALID_GITHUB_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+const MAX_CACHE_ENTRIES = 500;
 
 // Set of allowed programming & configuration file extensions
 const ALLOWED_EXTENSIONS = new Set([
@@ -48,36 +52,74 @@ const IGNORED_EXACT_FILES = new Set([
   'ds_store', '.ds_store', 'thumbs.db'
 ]);
 
+function encodeGitHubPath(filePath: string): string {
+  return filePath
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
 export class GitHubService {
   private static getHeaders(customToken?: string) {
     const headers: Record<string, string> = {
-      'Accept': 'application/vnd.github.v3+json',
+      Accept: 'application/vnd.github.v3+json',
       'User-Agent': 'GitHub-Knowledge-Assistant',
     };
     const token = customToken || config.githubToken;
     if (token) {
-      headers['Authorization'] = token.startsWith('gh') ? `token ${token}` : `Bearer ${token}`;
+      headers['Authorization'] = `Bearer ${token}`;
     }
     return headers;
   }
 
   /**
-   * Parse owner and repository name from various GitHub URL formats
+   * Strictly parse and validate owner and repository name from a GitHub URL
    */
-  public static parseRepoUrl(url: string): { owner: string; name: string } {
+  public static parseRepoUrl(rawUrl: string): { owner: string; name: string } {
+    if (!rawUrl || typeof rawUrl !== 'string') {
+      throw new Error('Invalid GitHub repository URL. Format: https://github.com/owner/repo');
+    }
+
+    const trimmed = rawUrl.trim();
+    let parsed: URL;
     try {
-      const cleanUrl = url.trim().replace(/\.git$/, '').replace(/\/$/, '');
-      const match = cleanUrl.match(/github\.com\/([^\/]+)\/([^\/]+)/i);
-      if (!match) {
-        throw new Error('Invalid GitHub repository URL. Format: https://github.com/owner/repo');
-      }
-      return {
-        owner: match[1],
-        name: match[2].split('/')[0],
-      };
+      const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      parsed = new URL(withScheme);
     } catch {
       throw new Error('Invalid GitHub repository URL format. Example: https://github.com/owner/repo');
     }
+
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'github.com' && host !== 'www.github.com') {
+      throw new Error('Only github.com repository URLs are allowed');
+    }
+    if (parsed.username || parsed.password || parsed.port) {
+      throw new Error('Invalid GitHub repository URL');
+    }
+
+    const parts = parsed.pathname
+      .replace(/\.git$/i, '')
+      .replace(/\/+$/, '')
+      .split('/')
+      .filter(Boolean);
+
+    if (parts.length < 2) {
+      throw new Error('Invalid GitHub repository URL. Format: https://github.com/owner/repo');
+    }
+
+    const [owner, name] = parts;
+    if (
+      !VALID_GITHUB_SEGMENT.test(owner) ||
+      !VALID_GITHUB_SEGMENT.test(name) ||
+      owner === '.' ||
+      owner === '..' ||
+      name === '.' ||
+      name === '..'
+    ) {
+      throw new Error('Invalid repository owner or name');
+    }
+
+    return { owner, name };
   }
 
   /**
@@ -85,7 +127,7 @@ export class GitHubService {
    */
   public static async getRepoMetadata(owner: string, repo: string, customToken?: string): Promise<GitHubRepoMetadata> {
     try {
-      const response = await axios.get(`https://api.github.com/repos/${owner}/${repo}`, {
+      const response = await axios.get(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
         headers: this.getHeaders(customToken),
         timeout: 15000,
       });
@@ -100,11 +142,17 @@ export class GitHubService {
         isPrivate: !!response.data.private,
       };
     } catch (error: any) {
-      if (error.response?.status === 404) {
-        throw new Error(`Repository ${owner}/${repo} not found or is private (login with GitHub to access private repos).`);
+      const status = error.response?.status;
+      if (status === 404) {
+        throw new Error(`Repository ${owner}/${repo} not found or is private (sign in with GitHub to access private repos).`);
       }
-      if (error.response?.status === 403 && error.response?.headers['x-ratelimit-remaining'] === '0') {
-        throw new Error('GitHub API rate limit exceeded. Please sign in with GitHub.');
+      if (status === 401) {
+        const err: any = new Error('GitHub token is expired or invalid. Please sign in with GitHub again.');
+        err.statusCode = 401;
+        throw err;
+      }
+      if (status === 403 && error.response?.headers['x-ratelimit-remaining'] === '0') {
+        throw new Error('GitHub API rate limit exceeded. Please sign in with GitHub or configure GITHUB_TOKEN.');
       }
       throw new Error(`Failed to fetch repo metadata: ${error.message}`);
     }
@@ -116,7 +164,7 @@ export class GitHubService {
   public static async fetchRepoTree(owner: string, repo: string, branch: string, customToken?: string): Promise<RepoFile[]> {
     try {
       const response = await axios.get(
-        `https://api.github.com/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`,
+        `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
         {
           headers: this.getHeaders(customToken),
           timeout: 25000,
@@ -136,29 +184,24 @@ export class GitHubService {
         const filePath: string = item.path;
         const normalizedPath = filePath.toLowerCase();
 
-        // Check if file is in an ignored directory
-        if (IGNORED_PATHS.some(ignored => normalizedPath.includes(ignored))) {
+        if (IGNORED_PATHS.some((ignored) => normalizedPath.includes(ignored))) {
           continue;
         }
 
-        // Check exact filename ignore
         const fileName = normalizedPath.split('/').pop() || '';
         if (IGNORED_EXACT_FILES.has(fileName)) {
           continue;
         }
 
-        // Check minified files
         if (normalizedPath.endsWith('.min.js') || normalizedPath.endsWith('.min.css')) {
           continue;
         }
 
-        // Check extension
         const ext = fileName.includes('.') ? fileName.split('.').pop() || '' : fileName;
         if (!ALLOWED_EXTENSIONS.has(ext)) {
           continue;
         }
 
-        // Check file size cap
         if (item.size && item.size > config.maxFileSizeBytes) {
           continue;
         }
@@ -179,8 +222,15 @@ export class GitHubService {
 
       return filteredFiles;
     } catch (error: any) {
-      if (error.response?.status === 404) {
-        throw new Error(`Failed to fetch tree for branch "${branch}". Verify repository exists.`);
+      const status = error.response?.status;
+      if (status === 404) {
+        throw new Error(`Failed to fetch tree for branch "${branch}". Verify repository and branch exist.`);
+      }
+      if (status === 401) {
+        throw new Error('GitHub authorization expired or invalid while fetching repository tree.');
+      }
+      if (status === 403 && error.response?.headers?.['x-ratelimit-remaining'] === '0') {
+        throw new Error('GitHub API rate limit exceeded while fetching repository tree.');
       }
       throw new Error(`GitHub tree fetch error: ${error.message}`);
     }
@@ -196,7 +246,11 @@ export class GitHubService {
     filePath: string,
     customToken?: string
   ): Promise<string> {
-    const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${filePath}`;
+    const encodedPath = encodeGitHubPath(filePath);
+    const encodedOwner = encodeURIComponent(owner);
+    const encodedRepo = encodeURIComponent(repo);
+    const encodedBranch = encodeURIComponent(branch);
+    const rawUrl = `https://raw.githubusercontent.com/${encodedOwner}/${encodedRepo}/${encodedBranch}/${encodedPath}`;
     const maxRetries = 2;
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -209,27 +263,46 @@ export class GitHubService {
         });
         return typeof response.data === 'string' ? response.data : JSON.stringify(response.data);
       } catch (err: any) {
+        const status = err.response?.status;
+        if (status === 401) {
+          throw new Error('GitHub authorization expired or invalid while downloading files.');
+        }
+
         if (attempt === maxRetries) {
           try {
-            const apiRes = await axios.get(`https://api.github.com/repos/${owner}/${repo}/contents/${filePath}?ref=${branch}`, {
-              headers: this.getHeaders(customToken),
-              timeout: 10000,
-            });
+            const apiRes = await axios.get(
+              `https://api.github.com/repos/${encodedOwner}/${encodedRepo}/contents/${encodedPath}?ref=${encodedBranch}`,
+              {
+                headers: this.getHeaders(customToken),
+                timeout: 10000,
+              }
+            );
             if (apiRes.data && apiRes.data.content && apiRes.data.encoding === 'base64') {
               return Buffer.from(apiRes.data.content, 'base64').toString('utf-8');
             }
-          } catch {
+          } catch (apiErr: any) {
+            if (apiErr.response?.status === 401) {
+              throw new Error('GitHub authorization expired or invalid while downloading files.');
+            }
             return '';
           }
           return '';
         }
-        await new Promise(resolve => setTimeout(resolve, 400 * attempt));
+        await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
       }
     }
     return '';
   }
 
   private static fileDetailsCache = new Map<string, { data: any; expiresAt: number }>();
+
+  private static setCache(key: string, data: any) {
+    if (this.fileDetailsCache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = this.fileDetailsCache.keys().next().value;
+      if (oldestKey) this.fileDetailsCache.delete(oldestKey);
+    }
+    this.fileDetailsCache.set(key, { data, expiresAt: Date.now() + 5 * 60 * 1000 });
+  }
 
   /**
    * Check if file is a binary/media format
@@ -295,14 +368,15 @@ export class GitHubService {
   }
 
   /**
-   * Fetch detailed file metadata and content with caching and error reporting
+   * Fetch detailed file metadata and content with bounded auth-scoped caching
    */
   public static async fetchFileWithDetails(
     owner: string,
     repo: string,
     branch: string,
     filePath: string,
-    customToken?: string
+    customToken?: string,
+    isPrivate: boolean = false
   ): Promise<{
     path: string;
     content: string;
@@ -312,7 +386,12 @@ export class GitHubService {
     sha?: string;
     isBinary: boolean;
   }> {
-    const cacheKey = `${owner}/${repo}/${branch}:${filePath}`;
+    const authScope = isPrivate && customToken
+      ? `priv:${crypto.createHash('sha256').update(customToken).digest('hex').slice(0, 12)}`
+      : isPrivate
+      ? 'priv:none'
+      : 'pub';
+    const cacheKey = `${authScope}:${owner}/${repo}/${branch}:${filePath}`;
     const cached = this.fileDetailsCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data;
@@ -330,13 +409,17 @@ export class GitHubService {
         language,
         isBinary: true,
       };
-      this.fileDetailsCache.set(cacheKey, { data: result, expiresAt: Date.now() + 5 * 60 * 1000 });
+      this.setCache(cacheKey, result);
       return result;
     }
 
+    const encodedPath = encodeGitHubPath(filePath);
+    const encodedOwner = encodeURIComponent(owner);
+    const encodedRepo = encodeURIComponent(repo);
+    const encodedBranch = encodeURIComponent(branch);
+
     try {
-      // 1. Try Contents API first
-      const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${encodeURIComponent(filePath).replace(/%2F/g, '/')}?ref=${encodeURIComponent(branch)}`;
+      const apiUrl = `https://api.github.com/repos/${encodedOwner}/${encodedRepo}/contents/${encodedPath}?ref=${encodedBranch}`;
       const apiRes = await axios.get(apiUrl, {
         headers: this.getHeaders(customToken),
         timeout: 10000,
@@ -344,7 +427,6 @@ export class GitHubService {
 
       const data = apiRes.data;
 
-      // If file content is returned inline in base64
       if (data && data.content && data.encoding === 'base64') {
         const decodedContent = Buffer.from(data.content, 'base64').toString('utf-8');
         const result = {
@@ -356,16 +438,18 @@ export class GitHubService {
           sha: data.sha,
           isBinary: false,
         };
-        this.fileDetailsCache.set(cacheKey, { data: result, expiresAt: Date.now() + 5 * 60 * 1000 });
+        this.setCache(cacheKey, result);
         return result;
       }
 
-      // If file > 1MB, GitHub returns size and sha without content; use Git Blobs API
       if (data && data.sha) {
-        const blobRes = await axios.get(`https://api.github.com/repos/${owner}/${repo}/git/blobs/${data.sha}`, {
-          headers: this.getHeaders(customToken),
-          timeout: 12000,
-        });
+        const blobRes = await axios.get(
+          `https://api.github.com/repos/${encodedOwner}/${encodedRepo}/git/blobs/${encodeURIComponent(data.sha)}`,
+          {
+            headers: this.getHeaders(customToken),
+            timeout: 12000,
+          }
+        );
         if (blobRes.data && blobRes.data.content && blobRes.data.encoding === 'base64') {
           const decodedContent = Buffer.from(blobRes.data.content, 'base64').toString('utf-8');
           const result = {
@@ -377,12 +461,11 @@ export class GitHubService {
             sha: data.sha,
             isBinary: false,
           };
-          this.fileDetailsCache.set(cacheKey, { data: result, expiresAt: Date.now() + 5 * 60 * 1000 });
+          this.setCache(cacheKey, result);
           return result;
         }
       }
 
-      // 2. Fallback to Raw CDN
       const rawContent = await this.fetchFileContent(owner, repo, branch, filePath, customToken);
       const result = {
         path: filePath,
@@ -392,26 +475,27 @@ export class GitHubService {
         language,
         isBinary: false,
       };
-      this.fileDetailsCache.set(cacheKey, { data: result, expiresAt: Date.now() + 5 * 60 * 1000 });
+      this.setCache(cacheKey, result);
       return result;
     } catch (err: any) {
-      // Try Raw CDN as fallback before throwing error
-      try {
-        const rawContent = await this.fetchFileContent(owner, repo, branch, filePath, customToken);
-        if (rawContent) {
-          const result = {
-            path: filePath,
-            content: rawContent,
-            size: rawContent.length,
-            encoding: 'utf-8',
-            language,
-            isBinary: false,
-          };
-          this.fileDetailsCache.set(cacheKey, { data: result, expiresAt: Date.now() + 5 * 60 * 1000 });
-          return result;
+      if (err.response?.status !== 401 && err.response?.status !== 403 && err.response?.status !== 404) {
+        try {
+          const rawContent = await this.fetchFileContent(owner, repo, branch, filePath, customToken);
+          if (rawContent) {
+            const result = {
+              path: filePath,
+              content: rawContent,
+              size: rawContent.length,
+              encoding: 'utf-8',
+              language,
+              isBinary: false,
+            };
+            this.setCache(cacheKey, result);
+            return result;
+          }
+        } catch {
+          // Fall through to throw original error
         }
-      } catch {
-        // Continue to throw main error
       }
 
       throw err;

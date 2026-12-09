@@ -1,9 +1,11 @@
 import type { Metadata } from 'next';
+import { GeistSans } from 'geist/font/sans';
+import { GeistMono } from 'geist/font/mono';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'GitHub Knowledge Assistant (GKA) | Chat with Codebases',
-  description: 'AI-powered platform to chat with any GitHub repository codebase using RAG with strict file and line citations.',
+  title: 'GitHub Knowledge Assistant — Grounded Codebase Q&A',
+  description: 'Index any GitHub repository and trace answers directly to exact source lines.',
 };
 
 export default function RootLayout({
@@ -12,8 +14,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="dark">
-      <body className="bg-[#090d16] text-slate-100 min-h-screen antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
+    <html lang="en" className={`dark ${GeistSans.variable} ${GeistMono.variable}`}>
+      <body className="bg-canvas text-ink-primary font-sans min-h-screen antialiased selection:bg-raised selection:text-ink-primary">
         {children}
       </body>
     </html>

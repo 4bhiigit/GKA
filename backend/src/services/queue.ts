@@ -7,6 +7,8 @@ import { VectorStoreService } from './vectorStore';
 import { LLMService } from './llm';
 import { IngestionProgress, CodeChunk } from '../types';
 
+const JOB_RETENTION_MS = 10 * 60 * 1000;
+
 export class IngestionQueue extends EventEmitter {
   private static instance: IngestionQueue;
   private activeJobs: Map<string, IngestionProgress> = new Map();
@@ -20,6 +22,21 @@ export class IngestionQueue extends EventEmitter {
 
   public getProgress(repositoryId: string): IngestionProgress | null {
     return this.activeJobs.get(repositoryId) || null;
+  }
+
+  public isActive(repositoryId: string): boolean {
+    const prog = this.activeJobs.get(repositoryId);
+    return !!prog && (prog.status === 'pending' || prog.status === 'indexing');
+  }
+
+  private scheduleJobCleanup(repositoryId: string) {
+    const timer = setTimeout(() => {
+      const current = this.activeJobs.get(repositoryId);
+      if (current && (current.status === 'ready' || current.status === 'failed')) {
+        this.activeJobs.delete(repositoryId);
+      }
+    }, JOB_RETENTION_MS);
+    timer.unref?.();
   }
 
   /**
@@ -45,7 +62,7 @@ export class IngestionQueue extends EventEmitter {
     this.emit('progress', initialProgress);
 
     setImmediate(() => {
-      this.processRepository(repositoryId, owner, repo, branch, userAccessToken).catch(err => {
+      this.processRepository(repositoryId, owner, repo, branch, userAccessToken).catch((err) => {
         console.error(`[IngestionQueue] Unhandled processing error for ${repositoryId}:`, err);
       });
     });
@@ -95,6 +112,9 @@ export class IngestionQueue extends EventEmitter {
     try {
       console.log(`[Ingestion] Starting ingestion for ${owner}/${repo} (${branch})`);
 
+      // Clear any leftover vectors from an earlier failed/partial attempt
+      await VectorStoreService.deleteRepositoryVectors(repositoryId);
+
       // 1. Fetch file tree
       await this.updateStage(repositoryId, 'Fetching repository tree from GitHub...', 10);
       const files = await GitHubService.fetchRepoTree(owner, repo, branch, userAccessToken);
@@ -106,9 +126,8 @@ export class IngestionQueue extends EventEmitter {
       const totalFiles = files.length;
       console.log(`[Ingestion] Found ${totalFiles} code files to index for ${owner}/${repo}`);
 
-      // Count languages
       const languageCounts: Record<string, number> = {};
-      files.forEach(f => {
+      files.forEach((f) => {
         const lang = f.language || 'other';
         languageCounts[lang] = (languageCounts[lang] || 0) + 1;
       });
@@ -135,14 +154,13 @@ export class IngestionQueue extends EventEmitter {
         const filePromises = batch.map(async (file) => {
           const content = await GitHubService.fetchFileContent(owner, repo, branch, file.path, userAccessToken);
           if (content) {
-            const chunks = CodeChunker.chunkFile(repositoryId, file.path, content, file.language);
-            return chunks;
+            return CodeChunker.chunkFile(repositoryId, file.path, content, file.language);
           }
           return [];
         });
 
         const batchResults = await Promise.all(filePromises);
-        batchResults.forEach(chunks => allChunks.push(...chunks));
+        batchResults.forEach((chunks) => allChunks.push(...chunks));
 
         const processed = Math.min(i + batchSize, totalFiles);
         const fetchProgress = 25 + Math.floor((processed / totalFiles) * 35);
@@ -170,13 +188,13 @@ export class IngestionQueue extends EventEmitter {
         allChunks.length
       );
 
-      const chunkTexts = allChunks.map(c => `File: ${c.filePath}\nLanguage: ${c.language}\n${c.content}`);
+      const chunkTexts = allChunks.map((c) => `File: ${c.filePath}\nLanguage: ${c.language}\n${c.content}`);
       const vectors = await EmbeddingService.embedBatch(chunkTexts);
 
       // 4. Store in vector database
       await this.updateStage(
         repositoryId,
-        `Storing vectors into database index...`,
+        'Storing vectors into database index...',
         85,
         totalFiles,
         totalFiles,
@@ -188,7 +206,7 @@ export class IngestionQueue extends EventEmitter {
       // 5. Generate Architecture Summary
       await this.updateStage(
         repositoryId,
-        `Synthesizing codebase architecture overview...`,
+        'Synthesizing codebase architecture overview...',
         95,
         totalFiles,
         totalFiles,
@@ -197,13 +215,16 @@ export class IngestionQueue extends EventEmitter {
 
       let summary = '';
       try {
-        const sampleFileList = files.slice(0, 50).map(f => `- ${f.path}`).join('\n');
-        summary = await LLMService.generateSummary(
+        const sampleFileList = files.slice(0, 50).map((f) => `- ${f.path}`).join('\n');
+        const generated = await LLMService.generateSummary(
           'You are a senior software architect. Analyze the provided file tree and generate a concise 3-paragraph architecture overview: 1) What this project is, 2) Core components/directories and their roles, 3) Key entrypoints and technologies used.',
           `Repository: ${owner}/${repo}\nLanguages: ${JSON.stringify(languageCounts)}\nFiles:\n${sampleFileList}`
         );
+        if (generated && !generated.startsWith('Summary generation unavailable')) {
+          summary = generated;
+        }
       } catch (err) {
-        console.warn(`[Ingestion] Summary generation warning:`, err);
+        console.warn('[Ingestion] Summary generation warning:', err);
       }
 
       // 6. Complete ingestion
@@ -222,13 +243,14 @@ export class IngestionQueue extends EventEmitter {
         repositoryId,
         status: 'ready',
         progress: 100,
-        stage: 'Ready to chat!',
+        stage: 'Ready',
         totalFiles,
         indexedFiles: totalFiles,
         totalChunks: allChunks.length,
       };
       this.activeJobs.set(repositoryId, finalProgress);
       this.emit('progress', finalProgress);
+      this.scheduleJobCleanup(repositoryId);
 
       console.log(`[Ingestion] Completed indexing for ${owner}/${repo}! (${allChunks.length} chunks)`);
     } catch (error: any) {
@@ -246,6 +268,7 @@ export class IngestionQueue extends EventEmitter {
       };
       this.activeJobs.set(repositoryId, failedProgress);
       this.emit('progress', failedProgress);
+      this.scheduleJobCleanup(repositoryId);
 
       try {
         await prisma.repository.update({

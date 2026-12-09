@@ -34,67 +34,62 @@ export const CitationViewer: React.FC<CitationViewerProps> = ({
     : undefined;
 
   return (
-    <div className="fixed inset-y-0 right-0 z-50 w-full sm:max-w-lg bg-[#09090b] border-l border-zinc-800 shadow-2xl flex flex-col animate-slide-left">
-      {/* Drawer Header */}
-      <div className="p-3.5 border-b border-zinc-800 flex items-center justify-between bg-black">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-7 h-7 rounded-md bg-zinc-900 border border-zinc-800 flex items-center justify-center text-white shrink-0">
-            <FileCode className="w-3.5 h-3.5" />
-          </div>
+    <div className="fixed inset-y-0 right-0 z-50 w-full sm:max-w-lg bg-card border-l border-[#ededed]/[0.10] flex flex-col animate-modal-enter shadow-[0_16px_48px_rgba(0,0,0,0.45)]">
+      <div className="h-14 px-4 border-b border-[#ededed]/[0.08] flex items-center justify-between bg-deep">
+        <div className="flex items-center gap-3 min-w-0">
+          <FileCode className="w-4 h-4 text-ink-muted shrink-0" strokeWidth={1.5} />
           <div className="min-w-0">
-            <h3 className="text-xs font-semibold text-white truncate">
+            <h3 className="text-xs font-medium text-ink-primary truncate">
               {citation.filePath.split('/').pop()}
             </h3>
-            <p className="text-[10px] text-zinc-500 font-mono truncate">
+            <p className="text-xs text-ink-muted font-mono truncate">
               {citation.filePath}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           {githubFileUrl && (
             <a
               href={githubFileUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-ink-muted hover:text-ink-primary hover:bg-raised transition-colors duration-150 ease-craft"
               title="View on GitHub"
             >
-              <ExternalLink className="w-3.5 h-3.5" />
+              <ExternalLink className="w-4 h-4" strokeWidth={1.5} />
             </a>
           )}
           <button
             onClick={onClose}
-            className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
+            className="w-8 h-8 flex items-center justify-center rounded-lg text-ink-muted hover:text-ink-primary hover:bg-raised transition-colors duration-150 ease-craft"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         </div>
       </div>
 
-      {/* Info Pill */}
-      <div className="px-3.5 py-2 bg-zinc-900 border-b border-zinc-800 flex items-center justify-between text-[11px] text-zinc-400">
-        <span>
-          Lines: <strong className="text-white font-mono">{citation.startLine} — {citation.endLine}</strong>
+      <div className="h-10 px-4 bg-card border-b border-[#ededed]/[0.08] flex items-center justify-between text-xs text-ink-secondary">
+        <span className="font-mono tabular-nums">
+          Lines {citation.startLine}–{citation.endLine}
         </span>
         <button
           onClick={handleCopy}
-          className="flex items-center gap-1 text-[11px] text-zinc-400 hover:text-white transition-colors"
+          className="flex items-center gap-2 text-xs text-ink-secondary hover:text-ink-primary transition-colors duration-150 ease-craft"
         >
-          {copied ? <Check className="w-3 h-3 text-white" /> : <Copy className="w-3 h-3" />}
+          {copied ? <Check className="w-4 h-4 text-semantic-positive" strokeWidth={1.5} /> : <Copy className="w-4 h-4 text-ink-muted" strokeWidth={1.5} />}
           <span>{copied ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
 
-      {/* Code Snippet Content */}
-      <div className="flex-1 p-3.5 overflow-y-auto font-mono text-xs text-zinc-200 bg-black">
+      <div className="flex-1 p-4 overflow-y-auto font-mono text-xs text-ink-primary bg-canvas">
         {citation.snippet ? (
-          <pre className="whitespace-pre-wrap break-words leading-relaxed font-mono text-zinc-300">
+          <pre className="whitespace-pre-wrap break-words leading-6 text-ink-secondary">
             {citation.snippet}
           </pre>
         ) : (
-          <div className="text-zinc-600 italic py-8 text-center text-xs">
-            No preview snippet available for this citation.
+          <div className="text-ink-muted py-8 text-center text-xs">
+            No preview snippet available for this citation
           </div>
         )}
       </div>

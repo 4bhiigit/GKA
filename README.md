@@ -10,8 +10,8 @@ GitHub Knowledge Assistant (GKA) ingests public GitHub repositories, builds an i
 - **🚀 Instant GitHub Ingestion**: Ingests repository trees via GitHub API, intelligently filters non-code/lockfiles/binaries, and downloads content with rate-limiting safety.
 - **🔍 Code-Aware Semantic Chunking**: Smart splitting along class and function boundaries with exact `startLine` and `endLine` tracking.
 - **🧠 100% Free-Tier Architecture**:
-  - **Chat LLM**: Groq (`llama-3.3-70b-versatile` / `deepseek-r1-distill`) + Google Gemini (`gemini-2.0-flash`).
-  - **Embeddings**: Google Gemini `text-embedding-004` (Free tier) with local high-dimension fallback.
+  - **Chat LLM**: Google Gemini (`gemini-3.5-flash-lite`, free tier).
+  - **Embeddings**: Google Gemini `gemini-embedding-001` (768-d, free tier) with local high-dimension fallback.
   - **Vector DB**: Zero-setup embedded vector engine (persisted locally) OR self-hosted Docker Qdrant.
   - **Database**: SQLite with Prisma (zero configuration required) or PostgreSQL via Docker.
 - **💬 Real-Time Streaming Chat (RAG)**: Streams answers token-by-token with syntax-highlighted code blocks, copy buttons, and clickable source file citations.
@@ -33,7 +33,7 @@ Fetch raw content of relevant files (respect GitHub rate limits)
       ↓
 Chunk each file (function/class-aware splitting, ~300-500 tokens, line-number tracking)
       ↓
-Generate embeddings for each chunk (batch requests via Gemini text-embedding-004)
+Generate embeddings for each chunk (batch requests via Gemini gemini-embedding-001)
       ↓
 Store in Vector DB (Embedded engine / Qdrant): { vector, payload: { repo_id, file_path, lines } }
       ↓
@@ -45,7 +45,7 @@ Embed user question → Query Vector DB for Top-K most relevant chunks
       ↓
 Build grounded prompt with exact line spans + chat history
       ↓
-Stream response from Groq / Gemini back to frontend via Server-Sent Events (SSE)
+Stream response from Gemini Flash back to frontend via Server-Sent Events (SSE)
 ```
 
 ---
@@ -59,16 +59,20 @@ npm run install:all
 ```
 
 ### 2. Configure Environment Keys
-Edit `.env` (or `backend/.env`):
+Copy `.env.example` to `.env` (or `backend/.env`) and edit as needed:
 ```env
 PORT=5000
 DATABASE_URL="file:./dev.db"
 
-# Free API Keys (Get from https://console.groq.com/ and https://aistudio.google.com/)
-GROQ_API_KEY="your-groq-api-key"
+# Security secret for signing session JWTs and encrypting GitHub OAuth tokens
+SESSION_SECRET="replace-with-random-64-char-hex-string"
+
+# Free Gemini API Key (Get from https://aistudio.google.com/)
 GEMINI_API_KEY="your-gemini-api-key"
 
-# Optional: GitHub token to increase API rate limit to 5000 req/hr
+# Optional: GitHub OAuth (Callback URL: http://localhost:3000/auth/callback)
+GITHUB_CLIENT_ID=""
+GITHUB_CLIENT_SECRET=""
 GITHUB_TOKEN=""
 ```
 

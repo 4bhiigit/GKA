@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Navbar } from '../components/Navbar';
+import { BrandMark } from '../components/BrandMark';
 import { RepoImporter } from '../components/RepoImporter';
 import { RepoList } from '../components/RepoList';
 import { ChatInterface } from '../components/ChatInterface';
@@ -9,27 +10,49 @@ import { FileTreeExplorer } from '../components/FileTreeExplorer';
 import { ArchitectureModal } from '../components/ArchitectureModal';
 import { CodeViewer } from '../components/CodeViewer/CodeViewer';
 import { CodeViewerTabs, CodeTab } from '../components/CodeViewer/CodeViewerTabs';
-import { Repository, Citation, FileNode, ChatMessage, User } from '../lib/types';
-import { fetchRepos, fetchRepoFiles, fetchChatHistory, deleteRepository, fetchCurrentUser } from '../lib/api';
+import { Repository, FileNode, ChatMessage, User } from '../lib/types';
+import {
+  fetchRepos,
+  fetchRepoFiles,
+  fetchChatHistory,
+  deleteRepository,
+  fetchCurrentUser,
+  fetchHealth,
+  logoutSession,
+  clearStoredSession,
+  getStoredToken,
+  getBackendOrigin,
+} from '../lib/api';
 import {
   LayoutDashboard,
   PanelLeftClose,
   PanelLeftOpen,
   Github,
-  Lock,
-  Zap,
-  Database,
   ArrowRight,
-  ShieldCheck,
   FileCode,
-  Terminal,
+  Folder,
+  FolderOpen,
   Code2,
   ChevronLeft,
   X,
 } from 'lucide-react';
 
+const PREVIEW_CODE_LINES = [
+  { num: 12, text: 'export async function requireAuth(', cited: false },
+  { num: 13, text: '  req: AuthRequest, res: Response,', cited: false },
+  { num: 14, text: '  next: NextFunction', cited: true },
+  { num: 15, text: ') {', cited: true },
+  { num: 16, text: '  const user = await resolveUser(req);', cited: true },
+  { num: 17, text: '  if (!user) return res.sendStatus(401);', cited: true },
+  { num: 18, text: '  req.authUser = user;', cited: true },
+  { num: 19, text: '  next();', cited: false },
+  { num: 20, text: '}', cited: false },
+];
+
 export default function Home() {
   const [user, setUser] = useState<User | null>(null);
+  const [guestMode, setGuestMode] = useState(false);
+  const [oauthConfigured, setOauthConfigured] = useState(true);
   const [repositories, setRepositories] = useState<Repository[]>([]);
   const [activeRepo, setActiveRepo] = useState<Repository | null>(null);
   const [activeTab, setActiveTab] = useState<'dashboard' | 'chat'>('dashboard');
@@ -37,18 +60,15 @@ export default function Home() {
   const [files, setFiles] = useState<FileNode[]>([]);
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
 
-  const [selectedProvider, setSelectedProvider] = useState<'groq' | 'gemini'>('groq');
   const [isImporterOpen, setIsImporterOpen] = useState(false);
   const [isArchModalOpen, setIsArchModalOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
-  // In-App Code Viewer & Multi-File Tabs State
   const [codeTabs, setCodeTabs] = useState<CodeTab[]>([]);
   const [activeCodeTabPath, setActiveCodeTabPath] = useState<string | null>(null);
   const [isCodeViewerExpanded, setIsCodeViewerExpanded] = useState(false);
   const [isMobileCodeViewerOpen, setIsMobileCodeViewerOpen] = useState(false);
 
-  // Open file in Code Viewer (with optional line range highlight)
   const openFileInCodeViewer = (filePath: string, highlightLines?: [number, number]) => {
     setCodeTabs((prev) => {
       const existingIndex = prev.findIndex((t) => t.path === filePath);
@@ -59,7 +79,6 @@ export default function Home() {
         }
         return updated;
       }
-      // Cap at 8 tabs by removing the oldest inactive tab
       const nextTabs = prev.length >= 8 ? prev.slice(1) : prev;
       return [...nextTabs, { path: filePath, highlightLines }];
     });
@@ -93,44 +112,45 @@ export default function Home() {
 
   const activeCodeTab = codeTabs.find((t) => t.path === activeCodeTabPath) || null;
 
-  // Check login on mount (non-blocking)
   useEffect(() => {
-    try {
-      const savedUserId = localStorage.getItem('gka_user_id');
-      if (savedUserId) {
-        fetchCurrentUser(savedUserId).then((currentUser) => {
-          if (currentUser) {
-            setUser(currentUser);
-            loadRepositories(currentUser.id);
-          } else {
-            localStorage.removeItem('gka_user_id');
-            localStorage.removeItem('gka_user');
-            setUser(null);
-          }
-        });
-      }
-    } catch (err) {
-      console.warn('Auth check error:', err);
+    fetchHealth()
+      .then((h) => {
+        if (h?.config && typeof h.config.githubOAuthConfigured === 'boolean') {
+          setOauthConfigured(h.config.githubOAuthConfigured);
+        }
+      })
+      .catch(() => {});
+
+    const savedToken = getStoredToken();
+    if (savedToken) {
+      fetchCurrentUser().then((currentUser) => {
+        if (currentUser) {
+          setUser(currentUser);
+          loadRepositories();
+        } else {
+          clearStoredSession();
+          setUser(null);
+        }
+      });
     }
   }, []);
 
-  // Keyboard shortcut: Cmd/Ctrl + K to open importer (only when logged in)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault();
-        if (user) {
+        if (user || guestMode) {
           setIsImporterOpen((prev) => !prev);
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [user]);
+  }, [user, guestMode]);
 
-  const loadRepositories = async (userId?: string) => {
+  const loadRepositories = async () => {
     try {
-      const repos = await fetchRepos(userId);
+      const repos = await fetchRepos();
       setRepositories(repos);
 
       if (!activeRepo && repos.length > 0) {
@@ -147,6 +167,8 @@ export default function Home() {
   const handleSelectRepo = async (repo: Repository) => {
     setActiveRepo(repo);
     setActiveTab('chat');
+    setCodeTabs([]);
+    setActiveCodeTabPath(null);
 
     try {
       const [repoFiles, chats] = await Promise.all([
@@ -162,7 +184,7 @@ export default function Home() {
 
   const handleDeleteRepo = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!confirm('Are you sure you want to delete this repository index and chat history?')) {
+    if (!confirm('Delete this repository index and chat history?')) {
       return;
     }
 
@@ -185,168 +207,274 @@ export default function Home() {
     handleSelectRepo(newRepo);
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('gka_user_id');
-    localStorage.removeItem('gka_user');
+  const handleLogout = async () => {
+    await logoutSession();
     setUser(null);
+    setGuestMode(false);
     setRepositories([]);
     setActiveRepo(null);
+    setCodeTabs([]);
+    setActiveCodeTabPath(null);
   };
 
   const handleGitHubLogin = () => {
-    const backendUrl = process.env.NEXT_PUBLIC_API_URL?.replace('/api', '') || 'http://localhost:5000';
-    window.location.href = `${backendUrl}/api/auth/github`;
+    window.location.href = `${getBackendOrigin()}/api/auth/github`;
   };
 
-  // 1. Auth Gate / Login Screen (When user is not logged in)
-  if (!user) {
+  const handleEnterGuestMode = () => {
+    setGuestMode(true);
+    loadRepositories();
+  };
+
+  // 1. Landing Screen
+  if (!user && !guestMode) {
     return (
-      <div className="min-h-screen bg-black text-white flex flex-col selection:bg-zinc-800 selection:text-white bg-grid-pattern bg-radial-gradient">
-        {/* Minimal Auth Header */}
-        <header className="w-full border-b border-zinc-800/80 bg-black/80 backdrop-blur-md px-6 py-4 flex items-center justify-between sticky top-0 z-40">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-white flex items-center justify-center text-black font-bold text-sm shadow-sm">
-              GKA
-            </div>
-            <span className="font-semibold text-sm tracking-tight text-white">
-              GitHub Knowledge Assistant
-            </span>
-          </div>
-
-          <button
-            onClick={handleGitHubLogin}
-            className="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-white text-black hover:bg-zinc-200 transition-all active:scale-95 shadow-md"
-          >
-            <Github className="w-4 h-4" />
-            <span>Sign in with GitHub</span>
-          </button>
-        </header>
-
-        {/* Hero Section */}
-        <main className="flex-1 flex flex-col items-center justify-center p-6 max-w-5xl mx-auto text-center space-y-8 animate-fade-in my-auto">
-          {/* Badge */}
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300 text-xs font-mono">
-            <ShieldCheck className="w-3.5 h-3.5 text-zinc-300" />
-            <span>Authentication Required • Private & Public Codebases</span>
-          </div>
-
-          {/* Title */}
-          <div className="space-y-3 max-w-2xl">
-            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-tight">
-              Chat with your Codebase. <br />
-              <span className="text-zinc-400 font-normal">Grounded in exact code lines.</span>
-            </h1>
-            <p className="text-xs sm:text-sm text-zinc-400 max-w-xl mx-auto leading-relaxed">
-              Sign in with your GitHub account to index your private and public repositories with ultra-fast LLM inference and verified line citations.
-            </p>
-          </div>
-
-          {/* Main Sign in Button */}
-          <div className="flex flex-col sm:flex-row items-center gap-3 pt-1">
-            <button
-              onClick={handleGitHubLogin}
-              className="flex items-center gap-3 px-7 py-3.5 text-sm font-semibold rounded-xl bg-white hover:bg-zinc-200 text-black transition-all active:scale-95 shadow-xl hover:shadow-2xl animate-glow"
-            >
-              <Github className="w-5 h-5" />
-              <span>Continue with GitHub</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-
-          {/* Interactive Live Demo Preview Card */}
-          <div className="w-full max-w-2xl rounded-2xl bg-[#09090b]/90 border border-zinc-800 text-left p-5 shadow-2xl space-y-3 backdrop-blur-md">
-            <div className="flex items-center justify-between border-b border-zinc-800/80 pb-3">
-              <div className="flex items-center gap-2">
-                <Terminal className="w-4 h-4 text-zinc-400" />
-                <span className="text-xs font-mono text-zinc-300">Live Code Query Simulation</span>
-              </div>
-              <span className="text-[10px] px-2 py-0.5 rounded bg-zinc-800 text-zinc-400 font-mono">
-                GKA Assistant
+      <div className="min-h-screen bg-canvas text-ink-primary flex flex-col">
+        {/* Quiet Top Navigation */}
+        <header className="w-full h-16 border-b border-[#ededed]/[0.08] bg-deep">
+          <div className="max-w-[1360px] mx-auto px-6 h-full flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2 text-ink-primary min-w-0">
+              <BrandMark className="w-5 h-5 text-ink-secondary shrink-0" />
+              <span className="font-medium text-sm text-ink-primary truncate">
+                GitHub Knowledge Assistant
               </span>
             </div>
 
-            <div className="space-y-2 text-xs">
-              <div className="flex items-center gap-2 text-zinc-400">
-                <span className="text-zinc-500 font-mono">Query:</span>
-                <span className="text-zinc-200 font-medium">"Where is the user authentication middleware defined?"</span>
+            <div className="flex items-center gap-4 shrink-0">
+              {oauthConfigured ? (
+                <>
+                  <button
+                    onClick={handleEnterGuestMode}
+                    className="hidden sm:inline-flex text-sm text-ink-secondary hover:text-ink-primary transition-colors duration-150 ease-craft px-2 py-1 rounded-lg focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+                  >
+                    Public repositories
+                  </button>
+                  <button
+                    onClick={handleGitHubLogin}
+                    className="h-9 flex items-center gap-2 px-4 text-xs font-medium rounded-lg bg-ink-primary hover:bg-white text-canvas transition-[background-color,transform] duration-150 ease-craft active:scale-[0.98] whitespace-nowrap focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+                  >
+                    <Github className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+                    <span className="hidden sm:inline">Sign in with GitHub</span>
+                    <span className="sm:hidden">Sign in</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  onClick={handleEnterGuestMode}
+                  className="h-9 flex items-center gap-2 px-4 text-xs font-medium rounded-lg bg-ink-primary hover:bg-white text-canvas transition-[background-color,transform] duration-150 ease-craft active:scale-[0.98] whitespace-nowrap focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+                >
+                  <span className="hidden sm:inline">Open workspace</span>
+                  <span className="sm:hidden">Workspace</span>
+                  <ArrowRight className="w-4 h-4 shrink-0" strokeWidth={1.5} />
+                </button>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Asymmetric Split Hero + Live Workspace Preview */}
+        <main className="flex-1 max-w-[1360px] w-full mx-auto px-6 py-12 lg:py-20 flex flex-col justify-between gap-12 animate-hero-enter">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+            {/* Left Copy & Actions */}
+            <div className="lg:col-span-5 text-left space-y-6">
+              <h1 className="text-4xl lg:text-5xl font-medium tracking-[-0.025em] leading-[1.06] text-ink-primary">
+                Ask questions across any GitHub codebase
+              </h1>
+              <p className="text-base lg:text-lg leading-7 text-ink-secondary max-w-md">
+                Index repository source files, retrieve relevant context, and verify every answer directly against exact source lines.
+              </p>
+
+              <div className="flex flex-wrap items-center gap-3 pt-2">
+                {oauthConfigured ? (
+                  <>
+                    <button
+                      onClick={handleGitHubLogin}
+                      className="h-11 flex items-center gap-2 px-5 text-sm font-medium rounded-lg bg-ink-primary hover:bg-white text-canvas transition-[background-color,transform] duration-150 ease-craft active:scale-[0.98] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+                    >
+                      <Github className="w-4 h-4" strokeWidth={1.5} />
+                      <span>Continue with GitHub</span>
+                    </button>
+                    <button
+                      onClick={handleEnterGuestMode}
+                      className="h-11 flex items-center gap-2 px-4 text-sm font-medium rounded-lg bg-card hover:bg-raised border border-[#ededed]/[0.10] text-ink-primary transition-colors duration-150 ease-craft focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+                    >
+                      <span>Browse public repos</span>
+                      <ArrowRight className="w-4 h-4 text-ink-muted" strokeWidth={1.5} />
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={handleEnterGuestMode}
+                    className="h-11 flex items-center gap-2 px-5 text-sm font-medium rounded-lg bg-ink-primary hover:bg-white text-canvas transition-[background-color,transform] duration-150 ease-craft active:scale-[0.98] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+                  >
+                    <span>Browse public repos</span>
+                    <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
+                  </button>
+                )}
               </div>
-              <div className="p-3 rounded-lg bg-black border border-zinc-800/80 space-y-2 text-zinc-300">
-                <p className="text-xs leading-relaxed">
-                  User authentication is handled in <code className="px-1 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-200 font-mono">src/middleware/auth.ts</code> via the <code className="px-1 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-200 font-mono">verifyToken()</code> middleware.
+
+              {!oauthConfigured && (
+                <p className="text-xs text-ink-muted">
+                  Guest mode is active for public repositories; configure GitHub OAuth credentials to enable private repository sign-in.
                 </p>
-                <div className="flex items-center gap-2 pt-1 border-t border-zinc-800/50">
-                  <FileCode className="w-3 h-3 text-zinc-400" />
-                  <span className="text-[10px] font-mono text-zinc-400">
-                    Citations: <strong className="text-zinc-200">[src/middleware/auth.ts:14-38]</strong>
-                  </span>
+              )}
+            </div>
+
+            {/* Right Multi-Pane Workspace Preview */}
+            <div className="lg:col-span-7">
+              <div className="rounded-2xl bg-deep border border-[#ededed]/[0.10] overflow-hidden shadow-[0_24px_64px_rgba(0,0,0,0.45)]">
+                {/* Preview Top Chrome */}
+                <div className="h-10 px-4 bg-card border-b border-[#ededed]/[0.08] flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-2 text-xs font-mono text-ink-secondary min-w-0">
+                    <span className="w-2 h-2 rounded-full bg-semantic-positive shrink-0" />
+                    <span className="truncate">4bhiigit/gka</span>
+                    <span className="text-ink-muted shrink-0">·</span>
+                    <span className="text-ink-muted shrink-0">main</span>
+                  </div>
+                  <div className="text-xs font-mono tabular-nums text-ink-muted shrink-0">
+                    28 files · 142 chunks
+                  </div>
+                </div>
+
+                {/* Preview 3-Pane Body */}
+                <div className="grid grid-cols-1 md:grid-cols-12 min-h-[340px]">
+                  {/* File Tree Column */}
+                  <div className="hidden md:block md:col-span-3 bg-deep border-r border-[#ededed]/[0.08] p-3 space-y-1 font-mono text-xs">
+                    <div className="h-7 flex items-center gap-2 px-2 text-ink-secondary">
+                      <FolderOpen className="w-3.5 h-3.5 text-ink-muted shrink-0" strokeWidth={1.5} />
+                      <span>src</span>
+                    </div>
+                    <div className="h-7 flex items-center gap-2 pl-5 pr-2 rounded-[6px] bg-raised text-ink-primary shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
+                      <FileCode className="w-3.5 h-3.5 text-ink-secondary shrink-0" strokeWidth={1.5} />
+                      <span className="truncate">auth.ts</span>
+                    </div>
+                    <div className="h-7 flex items-center gap-2 pl-5 pr-2 text-ink-muted">
+                      <FileCode className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+                      <span className="truncate">repo.ts</span>
+                    </div>
+                    <div className="h-7 flex items-center gap-2 pl-5 pr-2 text-ink-muted">
+                      <FileCode className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+                      <span className="truncate">rag.ts</span>
+                    </div>
+                    <div className="h-7 flex items-center gap-2 px-2 text-ink-muted">
+                      <Folder className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} />
+                      <span>prisma</span>
+                    </div>
+                  </div>
+
+                  {/* Grounded Q&A Column */}
+                  <div className="md:col-span-4 bg-canvas p-4 border-b md:border-b-0 md:border-r border-[#ededed]/[0.08] flex flex-col justify-between gap-4">
+                    <div className="space-y-3">
+                      <div className="rounded-lg bg-raised border border-[#ededed]/[0.08] px-3 py-2 text-xs text-ink-primary">
+                        Where are bearer tokens verified on incoming requests?
+                      </div>
+                      <div className="rounded-lg bg-card border border-[#ededed]/[0.08] p-3 space-y-3 text-xs text-ink-secondary leading-relaxed">
+                        <p>
+                          Token signatures are verified in{' '}
+                          <span className="font-mono text-ink-primary">requireAuth</span> before loading the user record.
+                        </p>
+                        <div className="pt-2 border-t border-[#ededed]/[0.08] flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-raised border border-[#ededed]/[0.10] font-mono text-xs tabular-nums text-ink-primary">
+                            <FileCode className="w-3.5 h-3.5 text-ink-muted" strokeWidth={1.5} />
+                            auth.ts:14–18
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="h-8 rounded-lg bg-card border border-[#ededed]/[0.08] px-3 flex items-center justify-between text-xs text-ink-muted font-mono">
+                      <span className="truncate">Ask about gka</span>
+                      <span className="px-1.5 py-0.5 rounded-[4px] bg-raised text-ink-secondary text-[11px] shrink-0">⌘K</span>
+                    </div>
+                  </div>
+
+                  {/* Source Code Column */}
+                  <div className="md:col-span-5 bg-deep flex flex-col">
+                    <div className="h-9 px-3 bg-card border-b border-[#ededed]/[0.08] flex items-center justify-between text-xs font-mono">
+                      <span className="text-ink-primary truncate">auth.ts</span>
+                      <span className="text-ink-muted tabular-nums">L14–18</span>
+                    </div>
+                    <div className="py-2 font-mono text-[11px] leading-6 overflow-x-auto">
+                      {PREVIEW_CODE_LINES.map((line) => (
+                        <div
+                          key={line.num}
+                          className={`flex items-start ${
+                            line.cited
+                              ? 'bg-raised border-l-2 border-[#ededed] text-ink-primary'
+                              : 'border-l-2 border-transparent text-ink-muted'
+                          }`}
+                        >
+                          <span className="w-8 px-2 text-right select-none shrink-0 tabular-nums">
+                            {line.num}
+                          </span>
+                          <span className="px-2 whitespace-pre">{line.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* 3 Value Pillars */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 w-full pt-4 text-left">
-            <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-2">
-              <div className="w-8 h-8 rounded-lg bg-zinc-800 flex items-center justify-center text-white">
-                <Lock className="w-4 h-4" />
-              </div>
-              <h3 className="text-xs font-semibold text-white">Private & Public Repos</h3>
-              <p className="text-[11px] text-zinc-400">
-                1-click access to your GitHub repositories with personal OAuth tokens.
+          {/* Editorial Capability Index */}
+          <div className="pt-8 border-t border-[#ededed]/[0.08] grid grid-cols-1 md:grid-cols-3 gap-8">
+            <div className="space-y-2">
+              <div className="text-xs font-mono text-ink-muted">01</div>
+              <h2 className="text-sm font-medium text-ink-primary">
+                Isolated public and private indexing
+              </h2>
+              <p className="text-xs text-ink-secondary leading-relaxed">
+                GitHub OAuth tokens are encrypted at rest and repositories are scoped per signed-in account.
               </p>
             </div>
-
-            <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-2">
-              <div className="w-8 h-8 rounded-lg bg-zinc-800 flex items-center justify-center text-white">
-                <Zap className="w-4 h-4" />
-              </div>
-              <h3 className="text-xs font-semibold text-white">Line-by-Line Citations</h3>
-              <p className="text-[11px] text-zinc-400">
-                Every AI answer is verified and linked to the exact source lines in your repo.
+            <div className="space-y-2">
+              <div className="text-xs font-mono text-ink-muted">02</div>
+              <h2 className="text-sm font-medium text-ink-primary">
+                Synchronized line citations
+              </h2>
+              <p className="text-xs text-ink-secondary leading-relaxed">
+                Click any referenced file badge in a response to scroll directly to the cited line range.
               </p>
             </div>
-
-            <div className="p-4 rounded-xl bg-zinc-900/60 border border-zinc-800 space-y-2">
-              <div className="w-8 h-8 rounded-lg bg-zinc-800 flex items-center justify-center text-white">
-                <Database className="w-4 h-4" />
-              </div>
-              <h3 className="text-xs font-semibold text-white">Architecture Maps</h3>
-              <p className="text-[11px] text-zinc-400">
-                Interactive file tree explorer and high-level codebase architecture summaries.
+            <div className="space-y-2">
+              <div className="text-xs font-mono text-ink-muted">03</div>
+              <h2 className="text-sm font-medium text-ink-primary">
+                Local vector store and streaming answers
+              </h2>
+              <p className="text-xs text-ink-secondary leading-relaxed">
+                Chunk files along function boundaries and stream grounded answers with Gemini Flash.
               </p>
             </div>
           </div>
         </main>
 
-        {/* Footer */}
-        <footer className="w-full border-t border-zinc-900 py-4 text-center text-xs text-zinc-600 font-mono">
-          GitHub Knowledge Assistant • Secure Local Embedding & RAG System
+        <footer className="w-full border-t border-[#ededed]/[0.08] py-5">
+          <div className="max-w-[1360px] mx-auto px-6 flex items-center justify-between text-xs text-ink-muted">
+            <span>GitHub Knowledge Assistant</span>
+            <span className="font-mono">Local RAG &amp; Citation Inspector</span>
+          </div>
         </footer>
       </div>
     );
   }
 
-  // 2. Full App Experience (When User is Logged In)
+  // 2. Main IDE / Dashboard Workspace
   return (
-    <div className="flex flex-col h-screen overflow-hidden bg-black text-zinc-100">
-      {/* Top Navigation */}
+    <div className="flex flex-col h-screen overflow-hidden bg-canvas text-ink-primary">
       <Navbar
         repositories={repositories}
         activeRepo={activeRepo}
         user={user}
         onSelectRepo={handleSelectRepo}
         onOpenImporter={() => setIsImporterOpen(true)}
-        selectedProvider={selectedProvider}
-        onChangeProvider={setSelectedProvider}
         onOpenArchitecture={() => setIsArchModalOpen(true)}
         onLogout={handleLogout}
       />
 
-      {/* Main Workspace Content */}
       <div className="flex-1 flex overflow-hidden">
         {activeTab === 'dashboard' || !activeRepo ? (
-          /* Dashboard View */
-          <main className="flex-1 overflow-y-auto p-4 sm:p-6 max-w-6xl mx-auto w-full">
+          <main className="flex-1 overflow-y-auto px-4 sm:px-6 py-8 max-w-[1440px] mx-auto w-full">
             <RepoList
               repositories={repositories}
               onSelectRepo={handleSelectRepo}
@@ -355,12 +483,10 @@ export default function Home() {
             />
           </main>
         ) : (
-          /* Active Repository Split-View */
           <div className="flex-1 flex overflow-hidden relative">
-            {/* Left Sidebar: Repository File Tree (Collapsible) */}
             <div
-              className={`transition-all duration-200 ease-in-out border-r border-zinc-800 z-20 shrink-0 ${
-                isSidebarCollapsed ? 'w-0 overflow-hidden' : 'w-60 sm:w-64'
+              className={`border-r border-[#ededed]/[0.08] z-20 shrink-0 ${
+                isSidebarCollapsed ? 'hidden' : 'w-64'
               }`}
             >
               <FileTreeExplorer
@@ -371,37 +497,34 @@ export default function Home() {
               />
             </div>
 
-            {/* Center / Left Pane: Chat Interface */}
             <main
-              className={`flex flex-col min-w-0 overflow-hidden relative transition-all duration-200 ${
+              className={`flex flex-col min-w-0 overflow-hidden relative ${
                 codeTabs.length > 0 && activeCodeTab && !isCodeViewerExpanded
-                  ? 'w-full lg:w-1/2 flex-1 border-r border-zinc-800'
+                  ? 'w-full lg:w-1/2 flex-1 border-r border-[#ededed]/[0.08]'
                   : isCodeViewerExpanded
                   ? 'hidden'
                   : 'flex-1'
               }`}
             >
-              {/* Top Sub-Bar */}
-              <div className="px-3.5 py-1.5 bg-[#09090b] border-b border-zinc-800 flex items-center justify-between text-xs shrink-0">
+              <div className="h-10 px-4 bg-deep border-b border-[#ededed]/[0.08] flex items-center justify-between text-xs shrink-0">
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-                    className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
-                    title={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                    className="w-7 h-7 flex items-center justify-center rounded-lg text-ink-muted hover:text-ink-primary hover:bg-raised transition-colors duration-150 ease-craft"
+                    title={isSidebarCollapsed ? 'Show file tree' : 'Hide file tree'}
                   >
                     {isSidebarCollapsed ? (
-                      <PanelLeftOpen className="w-3.5 h-3.5" />
+                      <PanelLeftOpen className="w-4 h-4" strokeWidth={1.5} />
                     ) : (
-                      <PanelLeftClose className="w-3.5 h-3.5" />
+                      <PanelLeftClose className="w-4 h-4" strokeWidth={1.5} />
                     )}
                   </button>
-                  <span className="text-zinc-400 text-[11px]">
-                    Repo: <strong className="text-white">{activeRepo.name}</strong> ({activeRepo.defaultBranch})
+                  <span className="text-ink-secondary font-mono text-xs">
+                    {activeRepo.owner}/{activeRepo.name} ({activeRepo.defaultBranch})
                   </span>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {/* Mobile open code viewer button */}
                   {codeTabs.length > 0 && (
                     <button
                       onClick={() => {
@@ -409,30 +532,28 @@ export default function Home() {
                           setIsMobileCodeViewerOpen(true);
                         }
                       }}
-                      className="flex lg:hidden items-center gap-1 px-2 py-0.5 rounded text-amber-300 bg-amber-500/10 border border-amber-500/20 text-[11px]"
+                      className="h-7 flex lg:hidden items-center gap-1.5 px-2.5 rounded-lg bg-raised border border-[#ededed]/[0.10] text-ink-primary text-xs font-mono tabular-nums"
                     >
-                      <Code2 className="w-3 h-3" />
+                      <Code2 className="w-3.5 h-3.5 text-ink-secondary" strokeWidth={1.5} />
                       <span>Code ({codeTabs.length})</span>
                     </button>
                   )}
 
                   <button
                     onClick={() => setActiveTab('dashboard')}
-                    className="flex items-center gap-1 px-2 py-0.5 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors text-[11px]"
+                    className="h-7 flex items-center gap-2 px-2.5 rounded-lg text-ink-secondary hover:text-ink-primary hover:bg-raised transition-colors duration-150 ease-craft text-xs"
                   >
-                    <LayoutDashboard className="w-3 h-3" />
-                    <span>Dashboard</span>
+                    <LayoutDashboard className="w-3.5 h-3.5 text-ink-muted" strokeWidth={1.5} />
+                    <span>Repositories</span>
                   </button>
                 </div>
               </div>
 
-              {/* Chat View */}
               <div className="flex-1 overflow-hidden">
                 <ChatInterface
                   key={activeRepo.id}
                   repository={activeRepo}
                   initialMessages={chatHistory}
-                  selectedProvider={selectedProvider}
                   onCitationClick={(citation) => {
                     openFileInCodeViewer(citation.filePath, [citation.startLine, citation.endLine]);
                   }}
@@ -440,10 +561,9 @@ export default function Home() {
               </div>
             </main>
 
-            {/* Right Pane: In-App Code Viewer (Desktop Split-Pane) */}
             {codeTabs.length > 0 && activeCodeTab && (
               <aside
-                className={`hidden lg:flex flex-col overflow-hidden relative transition-all duration-200 ${
+                className={`hidden lg:flex flex-col overflow-hidden relative ${
                   isCodeViewerExpanded ? 'flex-1 w-full' : 'w-1/2 flex-1'
                 }`}
               >
@@ -464,7 +584,7 @@ export default function Home() {
                     filePath={activeCodeTab.path}
                     highlightLines={activeCodeTab.highlightLines}
                     githubUrl={activeRepo.githubUrl}
-                    userId={user?.id}
+                    isPrivate={activeRepo.isPrivate}
                     onClose={() => handleCloseTab(activeCodeTab.path, { stopPropagation: () => {} } as any)}
                     isExpanded={isCodeViewerExpanded}
                     onToggleExpand={() => setIsCodeViewerExpanded(!isCodeViewerExpanded)}
@@ -476,27 +596,26 @@ export default function Home() {
         )}
       </div>
 
-      {/* Mobile Full-Screen Code Viewer Modal */}
       {isMobileCodeViewerOpen && activeCodeTab && activeRepo && (
-        <div className="fixed inset-0 z-50 bg-[#090a0f] flex flex-col lg:hidden animate-fade-in">
-          <div className="flex items-center justify-between px-3 py-2 bg-zinc-950 border-b border-zinc-800 shrink-0">
+        <div className="fixed inset-0 z-50 bg-canvas flex flex-col lg:hidden">
+          <div className="h-12 flex items-center justify-between px-3 bg-deep border-b border-[#ededed]/[0.08] shrink-0">
             <button
               onClick={() => setIsMobileCodeViewerOpen(false)}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-900 border border-zinc-800"
+              className="h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink-primary bg-card border border-[#ededed]/[0.08]"
             >
-              <ChevronLeft className="w-4 h-4" />
-              <span>Back to Chat</span>
+              <ChevronLeft className="w-4 h-4" strokeWidth={1.5} />
+              <span>Back to chat</span>
             </button>
 
-            <span className="text-xs font-mono text-zinc-400 truncate max-w-[160px]">
+            <span className="text-xs font-mono text-ink-secondary truncate max-w-[160px]">
               {activeCodeTab.path.split('/').pop()}
             </span>
 
             <button
               onClick={() => setIsMobileCodeViewerOpen(false)}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-white bg-zinc-900 border border-zinc-800"
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-ink-muted hover:text-ink-primary bg-card border border-[#ededed]/[0.08]"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" strokeWidth={1.5} />
             </button>
           </div>
 
@@ -518,14 +637,13 @@ export default function Home() {
               filePath={activeCodeTab.path}
               highlightLines={activeCodeTab.highlightLines}
               githubUrl={activeRepo.githubUrl}
-              userId={user?.id}
+              isPrivate={activeRepo.isPrivate}
               onClose={() => setIsMobileCodeViewerOpen(false)}
             />
           </div>
         </div>
       )}
 
-      {/* Import Modal */}
       <RepoImporter
         isOpen={isImporterOpen}
         user={user}
@@ -533,9 +651,9 @@ export default function Home() {
         onSuccess={handleImportSuccess}
       />
 
-      {/* Architecture Summary Modal */}
       {activeRepo && (
         <ArchitectureModal
+          key={activeRepo.id}
           isOpen={isArchModalOpen}
           onClose={() => setIsArchModalOpen(false)}
           repositoryId={activeRepo.id}

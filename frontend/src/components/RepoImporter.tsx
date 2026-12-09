@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { X, Github, ArrowRight, Loader2, Lock, Unlock, Search, Sparkles, FolderGit2, Check } from 'lucide-react';
-import { importRepository, fetchRepoStatus, fetchUserGitHubRepos } from '../lib/api';
+import { X, Github, ArrowRight, Loader2, Lock, Search, FolderGit2, AlertCircle } from 'lucide-react';
+import { importRepository, fetchRepo, fetchRepoStatus, fetchUserGitHubRepos, getBackendOrigin } from '../lib/api';
 import { Repository, IngestionProgress, User, GitHubUserRepo } from '../lib/types';
 
 interface RepoImporterProps {
@@ -13,9 +13,9 @@ interface RepoImporterProps {
 }
 
 const SAMPLE_REPOS = [
-  { name: 'expressjs/express-paginate', url: 'https://github.com/expressjs/express-paginate', desc: 'Express pagination middleware' },
-  { name: 'octocat/Hello-World', url: 'https://github.com/octocat/Hello-World', desc: 'Minimal starter benchmark repo' },
-  { name: 'fastify/fastify-jwt', url: 'https://github.com/fastify/fastify-jwt', desc: 'Fastify JWT auth plugin' },
+  { name: 'expressjs/express-paginate', url: 'https://github.com/expressjs/express-paginate', label: 'express-paginate' },
+  { name: 'octocat/Hello-World', url: 'https://github.com/octocat/Hello-World', label: 'Hello-World' },
+  { name: 'fastify/fastify-jwt', url: 'https://github.com/fastify/fastify-jwt', label: 'fastify-jwt' },
 ];
 
 export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClose, onSuccess }) => {
@@ -25,25 +25,28 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [initialRepo, setInitialRepo] = useState<Repository | null>(null);
   const [progressData, setProgressData] = useState<IngestionProgress | null>(null);
 
-  // User repositories state
   const [userRepos, setUserRepos] = useState<GitHubUserRepo[]>([]);
   const [loadingUserRepos, setLoadingUserRepos] = useState(false);
+  const [userReposError, setUserReposError] = useState<string | null>(null);
   const [repoSearch, setRepoSearch] = useState('');
 
-  // Load user's personal GitHub repositories when tab changes
   useEffect(() => {
-    if (user && activeTab === 'my-repos' && userRepos.length === 0) {
+    if (isOpen && user && activeTab === 'my-repos' && userRepos.length === 0 && !userReposError) {
       setLoadingUserRepos(true);
-      fetchUserGitHubRepos(user.id)
+      setUserReposError(null);
+      fetchUserGitHubRepos()
         .then((repos) => setUserRepos(repos))
-        .catch((err) => console.error('Failed to load user repos:', err))
+        .catch((err: any) => {
+          console.error('Failed to load user repos:', err);
+          setUserReposError(err.message || 'Failed to load GitHub repositories');
+        })
         .finally(() => setLoadingUserRepos(false));
     }
-  }, [user, activeTab, userRepos.length]);
+  }, [isOpen, user, activeTab, userRepos.length, userReposError]);
 
-  // Real-time status polling
   useEffect(() => {
     let interval: any = null;
 
@@ -56,25 +59,25 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
           if (status.status === 'ready') {
             clearInterval(interval);
             setLoading(false);
-            onSuccess({
-              id: activeJobId,
-              userId: user?.id,
-              githubUrl: url,
-              owner: url.split('/')[3] || '',
-              name: url.split('/')[4] || '',
-              defaultBranch: branch || 'main',
-              status: 'ready',
-              progress: 100,
-              progressStage: 'Ready',
-              fileCount: status.totalFiles,
-              chunkCount: status.totalChunks,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            });
+            try {
+              const readyRepo = await fetchRepo(activeJobId);
+              onSuccess(readyRepo);
+            } catch {
+              if (initialRepo) {
+                onSuccess({
+                  ...initialRepo,
+                  status: 'ready',
+                  progress: 100,
+                  progressStage: 'Ready',
+                  fileCount: status.totalFiles,
+                  chunkCount: status.totalChunks,
+                });
+              }
+            }
           } else if (status.status === 'failed') {
             clearInterval(interval);
             setLoading(false);
-            setError(status.error || 'Repository indexing failed.');
+            setError(status.error || 'Repository indexing failed');
           }
         } catch (err: any) {
           console.error('Status poll error:', err);
@@ -85,7 +88,7 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [activeJobId, loading, url, branch, onSuccess, user]);
+  }, [activeJobId, loading, initialRepo, onSuccess]);
 
   if (!isOpen) return null;
 
@@ -99,14 +102,15 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
       repositoryId: '',
       status: 'indexing',
       progress: 5,
-      stage: 'Connecting to GitHub API...',
+      stage: 'Connecting to GitHub API',
       totalFiles: 0,
       indexedFiles: 0,
       totalChunks: 0,
     });
 
     try {
-      const res = await importRepository(urlToImport.trim(), targetBranch || branch.trim() || undefined, user?.id);
+      const res = await importRepository(urlToImport.trim(), targetBranch || branch.trim() || undefined);
+      setInitialRepo(res.repository);
       setActiveJobId(res.repository.id);
 
       if (res.repository.status === 'ready') {
@@ -119,64 +123,65 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
     }
   };
 
-  const filteredUserRepos = userRepos.filter((r) =>
-    r.name.toLowerCase().includes(repoSearch.toLowerCase()) ||
-    r.fullName.toLowerCase().includes(repoSearch.toLowerCase())
+  const filteredUserRepos = userRepos.filter(
+    (r) =>
+      r.name.toLowerCase().includes(repoSearch.toLowerCase()) ||
+      r.fullName.toLowerCase().includes(repoSearch.toLowerCase())
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-fade-in">
-      <div className="relative w-full max-w-xl bg-[#09090b] border border-zinc-800 rounded-xl p-5 sm:p-7 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
-        {/* Close Button */}
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-deep/80">
+      <div className="relative w-full max-w-xl bg-card border border-[#ededed]/[0.12] rounded-2xl p-6 shadow-[0_24px_64px_rgba(0,0,0,0.6)] overflow-hidden max-h-[90vh] flex flex-col animate-modal-enter">
         {!loading && (
           <button
             onClick={onClose}
-            className="absolute top-4 right-4 p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
+            className="w-8 h-8 flex items-center justify-center absolute top-5 right-5 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-raised transition-colors duration-150 ease-craft"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.5} />
           </button>
         )}
 
-        {/* Header */}
-        <div className="flex items-center gap-3 mb-4 shrink-0">
-          <div className="w-10 h-10 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center text-white">
-            <FolderGit2 className="w-5 h-5" />
+        <div className="flex items-center gap-3 mb-5 shrink-0 pr-8">
+          <div className="w-10 h-10 rounded-lg bg-deep border border-[#ededed]/[0.08] flex items-center justify-center text-ink-secondary shrink-0">
+            <FolderGit2 className="w-5 h-5" strokeWidth={1.5} />
           </div>
           <div>
-            <h2 className="text-base font-semibold text-white">
-              Import Repository
+            <h2 className="text-base font-medium text-ink-primary">
+              Import repository
             </h2>
-            <p className="text-xs text-zinc-400">
-              Index source code for semantic search & AI chat
+            <p className="text-xs text-ink-secondary">
+              Index source code for semantic search and cited Q&A
             </p>
           </div>
         </div>
 
-        {/* Tabs (Custom URL vs My Repositories) */}
         {!loading && user && (
-          <div className="flex items-center border-b border-zinc-800 mb-4 shrink-0">
+          <div className="flex items-center gap-1 border-b border-[#ededed]/[0.08] mb-5 shrink-0">
             <button
               onClick={() => setActiveTab('url')}
-              className={`px-4 py-2 text-xs font-medium border-b-2 transition-all ${
+              className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors duration-150 ease-craft ${
                 activeTab === 'url'
-                  ? 'border-white text-white'
-                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                  ? 'border-[#ededed] text-ink-primary'
+                  : 'border-transparent text-ink-muted hover:text-ink-secondary'
               }`}
             >
-              Custom URL
+              GitHub URL
             </button>
             <button
-              onClick={() => setActiveTab('my-repos')}
-              className={`px-4 py-2 text-xs font-medium border-b-2 transition-all flex items-center gap-1.5 ${
+              onClick={() => {
+                setUserReposError(null);
+                setActiveTab('my-repos');
+              }}
+              className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors duration-150 ease-craft flex items-center gap-2 ${
                 activeTab === 'my-repos'
-                  ? 'border-white text-white'
-                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                  ? 'border-[#ededed] text-ink-primary'
+                  : 'border-transparent text-ink-muted hover:text-ink-secondary'
               }`}
             >
-              <Github className="w-3.5 h-3.5" />
-              <span>My GitHub Repos</span>
+              <Github className="w-4 h-4" strokeWidth={1.5} />
+              <span>Your repositories</span>
               {userRepos.length > 0 && (
-                <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-300 font-mono">
+                <span className="text-xs font-mono tabular-nums text-ink-muted">
                   {userRepos.length}
                 </span>
               )}
@@ -184,7 +189,6 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
           </div>
         )}
 
-        {/* Form: Custom URL Tab */}
         {!loading && activeTab === 'url' && (
           <form
             onSubmit={(e) => {
@@ -194,64 +198,56 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
             className="space-y-4 overflow-y-auto"
           >
             <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-                GitHub Repository URL
+              <label className="block text-xs font-medium text-ink-secondary mb-2">
+                Repository URL
               </label>
               <div className="relative">
-                <Github className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Github className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" strokeWidth={1.5} />
                 <input
                   type="text"
                   placeholder="https://github.com/owner/repo"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
-                  className="w-full bg-black border border-zinc-800 rounded-lg pl-9 pr-3 py-2.5 text-zinc-100 placeholder-zinc-500 text-xs focus:outline-none focus:border-zinc-500 transition-all font-mono"
+                  className="w-full h-10 bg-deep border border-[#ededed]/[0.08] focus:border-[#ededed]/25 rounded-lg pl-9 pr-3 text-ink-primary placeholder-ink-muted text-xs focus:outline-none transition-colors duration-150 ease-craft font-mono"
                   required
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-                Branch <span className="text-zinc-500 font-normal">(optional, default: main)</span>
+              <label className="block text-xs font-medium text-ink-secondary mb-2">
+                Branch <span className="text-ink-muted font-normal">(optional)</span>
               </label>
               <input
                 type="text"
-                placeholder="main"
+                placeholder="Default branch"
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
-                className="w-full bg-black border border-zinc-800 rounded-lg px-3 py-2 text-zinc-100 placeholder-zinc-500 text-xs focus:outline-none focus:border-zinc-500 transition-all font-mono"
+                className="w-full h-10 bg-deep border border-[#ededed]/[0.08] focus:border-[#ededed]/25 rounded-lg px-3 text-ink-primary placeholder-ink-muted text-xs focus:outline-none transition-colors duration-150 ease-craft font-mono"
               />
             </div>
 
-            {/* Sample Repositories */}
-            <div className="pt-1">
-              <span className="text-[11px] text-zinc-400 font-medium flex items-center gap-1 mb-2">
-                <Sparkles className="w-3 h-3 text-zinc-300" />
-                Try open-source benchmarks:
+            <div className="pt-1 space-y-2">
+              <span className="text-xs text-ink-muted block">
+                Sample repositories
               </span>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {SAMPLE_REPOS.map((sample) => (
                   <button
                     key={sample.name}
                     type="button"
-                    onClick={() => {
-                      setUrl(sample.url);
-                    }}
-                    className="text-left p-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 transition-all"
+                    onClick={() => setUrl(sample.url)}
+                    title={sample.name}
+                    className="h-9 px-3 rounded-lg bg-deep hover:bg-raised border border-[#ededed]/[0.08] hover:border-[#ededed]/[0.16] text-xs font-mono text-ink-secondary hover:text-ink-primary transition-colors duration-150 ease-craft truncate text-left"
                   >
-                    <div className="text-[11px] font-medium text-zinc-200 truncate">
-                      {sample.name.split('/')[1]}
-                    </div>
-                    <div className="text-[10px] text-zinc-500 truncate mt-0.5">
-                      {sample.desc}
-                    </div>
+                    {sample.name}
                   </button>
                 ))}
               </div>
             </div>
 
             {error && (
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-red-500/40 text-red-300 text-xs">
+              <div className="p-3 rounded-lg bg-deep border border-semantic-negative/40 text-semantic-negative text-xs">
                 {error}
               </div>
             )}
@@ -260,74 +256,87 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3.5 py-2 text-xs font-medium text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition-colors"
+                className="h-9 px-3 text-xs font-medium text-ink-secondary hover:text-ink-primary hover:bg-raised rounded-lg transition-colors duration-150 ease-craft"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-white hover:bg-zinc-200 text-black transition-all active:scale-95 shadow-sm"
+                className="h-9 flex items-center gap-2 px-4 text-xs font-medium rounded-lg bg-ink-primary hover:bg-white text-canvas transition-[background-color,transform] duration-150 ease-craft active:scale-[0.98]"
               >
-                <span>Start Ingestion</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <span>Start indexing</span>
+                <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
               </button>
             </div>
           </form>
         )}
 
-        {/* Tab 2: 1-Click My GitHub Repositories Picker */}
         {!loading && activeTab === 'my-repos' && (
           <div className="flex-1 flex flex-col min-h-0 space-y-3">
-            {/* Search personal repos */}
             <div className="relative shrink-0">
-              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-ink-muted absolute left-3 top-1/2 -translate-y-1/2" strokeWidth={1.5} />
               <input
                 type="text"
-                placeholder="Search your GitHub repositories..."
+                placeholder="Search repositories"
                 value={repoSearch}
                 onChange={(e) => setRepoSearch(e.target.value)}
-                className="w-full bg-black border border-zinc-800 rounded-lg pl-9 pr-3 py-2 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-zinc-500 transition-colors font-mono"
+                className="w-full h-10 bg-deep border border-[#ededed]/[0.08] focus:border-[#ededed]/25 rounded-lg pl-9 pr-3 text-xs text-ink-primary placeholder-ink-muted focus:outline-none transition-colors duration-150 ease-craft font-mono"
               />
             </div>
 
-            {/* Repos list */}
-            <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 max-h-[300px]">
+            {error && (
+              <div className="p-3 rounded-lg bg-deep border border-semantic-negative/40 text-semantic-negative text-xs shrink-0">
+                {error}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto space-y-2 pr-1 max-h-[320px]">
               {loadingUserRepos ? (
-                <div className="py-12 flex flex-col items-center justify-center space-y-2 text-center text-zinc-400">
-                  <Loader2 className="w-6 h-6 animate-spin text-white" />
-                  <p className="text-xs">Fetching your repositories from GitHub...</p>
+                <div className="py-12 flex flex-col items-center justify-center space-y-2 text-center text-ink-secondary">
+                  <Loader2 className="w-5 h-5 animate-spin text-ink-primary" strokeWidth={1.5} />
+                  <p className="text-xs">Loading repositories</p>
+                </div>
+              ) : userReposError ? (
+                <div className="py-8 px-4 text-center space-y-3 bg-deep border border-[#ededed]/[0.08] rounded-xl">
+                  <AlertCircle className="w-5 h-5 text-semantic-negative mx-auto" strokeWidth={1.5} />
+                  <p className="text-xs text-ink-secondary">{userReposError}</p>
+                  <button
+                    onClick={() => {
+                      window.location.href = `${getBackendOrigin()}/api/auth/github`;
+                    }}
+                    className="h-9 inline-flex items-center gap-2 px-4 rounded-lg bg-ink-primary text-canvas text-xs font-medium hover:bg-white transition-colors duration-150 ease-craft"
+                  >
+                    <Github className="w-4 h-4" strokeWidth={1.5} />
+                    <span>Reconnect GitHub</span>
+                  </button>
                 </div>
               ) : filteredUserRepos.length === 0 ? (
-                <div className="py-8 text-center text-xs text-zinc-500">
-                  No matching repositories found.
+                <div className="py-8 text-center text-xs text-ink-muted">
+                  No matching repositories
                 </div>
               ) : (
                 filteredUserRepos.map((r) => (
                   <div
                     key={r.id}
-                    className="p-3 rounded-lg bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 flex items-center justify-between transition-all group"
+                    className="p-3 rounded-xl bg-deep hover:bg-raised border border-[#ededed]/[0.08] flex items-center justify-between gap-3 transition-colors duration-150 ease-craft"
                   >
-                    <div className="min-w-0 pr-3">
-                      <div className="flex items-center gap-2 mb-0.5">
-                        <span className="text-xs font-semibold text-white truncate">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className="text-xs font-medium text-ink-primary truncate">
                           {r.name}
                         </span>
-                        {r.isPrivate ? (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] bg-zinc-800 border border-zinc-700 text-zinc-400">
-                            <Lock className="w-2.5 h-2.5" /> Private
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] bg-zinc-800 border border-zinc-700 text-zinc-400">
-                            Public
+                        {r.isPrivate && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] text-xs bg-card border border-[#ededed]/[0.08] text-ink-muted">
+                            <Lock className="w-3 h-3" strokeWidth={1.5} /> Private
                           </span>
                         )}
                         {r.language && (
-                          <span className="text-[10px] text-zinc-500 font-mono">
-                            • {r.language}
+                          <span className="text-xs text-ink-muted font-mono">
+                            {r.language}
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-zinc-400 truncate max-w-sm">
+                      <p className="text-xs text-ink-secondary truncate max-w-sm">
                         {r.description || 'No description'}
                       </p>
                     </div>
@@ -338,10 +347,10 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
                         setBranch(r.defaultBranch);
                         handleSubmit(r.htmlUrl, r.defaultBranch);
                       }}
-                      className="shrink-0 flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-lg bg-white text-black hover:bg-zinc-200 transition-all active:scale-95"
+                      className="h-8 shrink-0 flex items-center gap-1.5 px-3 text-xs font-medium rounded-lg bg-ink-primary text-canvas hover:bg-white transition-colors duration-150 ease-craft"
                     >
-                      <span>Ingest</span>
-                      <ArrowRight className="w-3 h-3" />
+                      <span>Import</span>
+                      <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.5} />
                     </button>
                   </div>
                 ))
@@ -350,56 +359,53 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
           </div>
         )}
 
-        {/* Live Progress Tracker */}
         {loading && (
           <div className="py-6 space-y-5">
-            <div className="text-center space-y-1.5">
-              <div className="inline-flex p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-white mb-1">
-                <Loader2 className="w-5 h-5 animate-spin" />
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-ink-primary" strokeWidth={1.5} />
+                <h3 className="text-sm font-medium text-ink-primary">
+                  Indexing repository
+                </h3>
               </div>
-              <h3 className="text-sm font-semibold text-white">
-                Indexing Repository Codebase
-              </h3>
-              <p className="text-[11px] text-zinc-400 font-mono">
+              <p className="text-xs text-ink-muted font-mono truncate">
                 {url}
               </p>
             </div>
 
-            {/* Progress Bar */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-zinc-300 font-medium">
-                  {progressData?.stage || 'Processing repository...'}
+              <div className="flex items-center justify-between text-xs tabular-nums">
+                <span className="text-ink-secondary">
+                  {progressData?.stage || 'Processing repository'}
                 </span>
-                <span className="text-zinc-400 font-mono">
+                <span className="text-ink-primary font-mono">
                   {progressData?.progress || 10}%
                 </span>
               </div>
-              <div className="w-full h-1.5 rounded-full bg-zinc-900 border border-zinc-800 overflow-hidden">
+              <div className="w-full h-1.5 rounded-full bg-deep border border-[#ededed]/[0.08] overflow-hidden">
                 <div
-                  className="h-full bg-white transition-all duration-300 ease-out"
+                  className="h-full bg-ink-primary transition-[width] duration-300 ease-craft"
                   style={{ width: `${Math.max(5, progressData?.progress || 10)}%` }}
                 />
               </div>
             </div>
 
-            {/* Metrics */}
-            <div className="grid grid-cols-3 gap-2 pt-2">
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 text-center">
-                <div className="text-[10px] text-zinc-500 font-medium">Files</div>
-                <div className="text-xs font-semibold text-zinc-200 mt-0.5">
-                  {progressData?.totalFiles || '—'}
+            <div className="grid grid-cols-3 gap-3 pt-1 font-mono tabular-nums">
+              <div className="p-3 rounded-lg bg-deep border border-[#ededed]/[0.08]">
+                <div className="text-xs text-ink-muted">Files</div>
+                <div className="text-sm font-medium text-ink-primary mt-1">
+                  {progressData?.totalFiles || '0'}
                 </div>
               </div>
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 text-center">
-                <div className="text-[10px] text-zinc-500 font-medium">Chunks</div>
-                <div className="text-xs font-semibold text-zinc-200 mt-0.5">
-                  {progressData?.totalChunks || '—'}
+              <div className="p-3 rounded-lg bg-deep border border-[#ededed]/[0.08]">
+                <div className="text-xs text-ink-muted">Chunks</div>
+                <div className="text-sm font-medium text-ink-primary mt-1">
+                  {progressData?.totalChunks || '0'}
                 </div>
               </div>
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 text-center">
-                <div className="text-[10px] text-zinc-500 font-medium">Status</div>
-                <div className="text-xs font-semibold text-zinc-200 capitalize mt-0.5">
+              <div className="p-3 rounded-lg bg-deep border border-[#ededed]/[0.08]">
+                <div className="text-xs text-ink-muted">Status</div>
+                <div className="text-sm font-medium text-ink-primary capitalize mt-1">
                   {progressData?.status || 'Indexing'}
                 </div>
               </div>

@@ -1,5 +1,7 @@
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
+import fs from 'fs';
+import path from 'path';
 import { config } from './config';
 import routes from './routes';
 import { VectorStoreService } from './services/vectorStore';
@@ -7,15 +9,42 @@ import { prisma } from './db/prisma';
 
 const app = express();
 
-// Middleware
-app.use(cors({
-  origin: '*',
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-}));
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
 
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+// Security Headers
+app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('X-XSS-Protection', '0');
+  next();
+});
+
+// Strict CORS allowlist
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+      const normalized = origin.replace(/\/$/, '');
+      if (config.corsOrigins.includes(normalized)) {
+        callback(null, true);
+        return;
+      }
+      callback(new Error(`Origin ${origin} is not allowed by CORS`));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  })
+);
+
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
 // Request logger
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -63,29 +92,26 @@ app.use((req: Request, res: Response) => {
 
 // Global Error Handler
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-  console.error('[Unhandled Error]', err);
+  const isCorsError = typeof err?.message === 'string' && err.message.includes('not allowed by CORS');
+  if (isCorsError) {
+    res.status(403).json({ error: 'CORS origin denied', code: 'CORS_FORBIDDEN' });
+    return;
+  }
+  console.error('[Unhandled Error]', err?.message || err);
   res.status(500).json({
-    error: err.message || 'Internal Server Error',
+    error: config.nodeEnv === 'production' ? 'Internal Server Error' : err?.message || 'Internal Server Error',
   });
 });
-
-import fs from 'fs';
-import path from 'path';
-import { execSync } from 'child_process';
 
 // Start Server
 const startServer = async () => {
   try {
-    // Ensure SQLite database directory exists if using SQLite
     const prismaDir = path.resolve(__dirname, '../prisma');
     if (!fs.existsSync(prismaDir)) {
       fs.mkdirSync(prismaDir, { recursive: true });
     }
 
-    // Initialize Vector Store
     await VectorStoreService.init();
-
-    // Verify DB connection
     await prisma.$connect();
     console.log('✅ Database connected successfully');
 

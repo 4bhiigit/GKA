@@ -1,8 +1,10 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Repository, User } from '../lib/types';
-import { GitBranch, Plus, Database, Zap, Sparkles, Command, Github, LogOut, User as UserIcon } from 'lucide-react';
+import { getBackendOrigin } from '../lib/api';
+import { BrandMark } from './BrandMark';
+import { GitBranch, Plus, Database, Github, LogOut, User as UserIcon } from 'lucide-react';
 
 interface NavbarProps {
   repositories: Repository[];
@@ -10,8 +12,6 @@ interface NavbarProps {
   user: User | null;
   onSelectRepo: (repo: Repository) => void;
   onOpenImporter: () => void;
-  selectedProvider: 'groq' | 'gemini';
-  onChangeProvider: (provider: 'groq' | 'gemini') => void;
   onOpenArchitecture?: () => void;
   onLogout: () => void;
 }
@@ -21,20 +21,40 @@ const UserAvatar: React.FC<{ username: string; avatarUrl?: string; className?: s
   avatarUrl,
   className = 'w-6 h-6',
 }) => {
-  const [currentSrc, setCurrentSrc] = useState(
-    `https://images.weserv.nl/?url=github.com/${username}.png&w=80&h=80&fit=cover`
+  const candidates = Array.from(
+    new Set(
+      [
+        avatarUrl,
+        `https://github.com/${encodeURIComponent(username)}.png?size=80`,
+        `https://images.weserv.nl/?url=github.com/${encodeURIComponent(username)}.png&w=80&h=80&fit=cover`,
+        `https://unavatar.io/github/${encodeURIComponent(username)}`,
+      ].filter(Boolean) as string[]
+    )
   );
+
+  const [candidateIndex, setCandidateIndex] = useState(0);
+
+  useEffect(() => {
+    setCandidateIndex(0);
+  }, [username, avatarUrl]);
+
+  if (candidateIndex >= candidates.length) {
+    return (
+      <div
+        className={`${className} rounded-full border border-[#ededed]/10 bg-raised flex items-center justify-center text-ink-secondary shrink-0`}
+      >
+        <UserIcon className="w-3.5 h-3.5" strokeWidth={1.5} />
+      </div>
+    );
+  }
 
   return (
     <img
-      src={currentSrc}
+      src={candidates[candidateIndex]}
       alt={username}
-      className={`${className} rounded-full border border-zinc-700 object-cover bg-zinc-800 shrink-0`}
-      onError={() => {
-        if (!currentSrc.includes('unavatar.io')) {
-          setCurrentSrc(`https://unavatar.io/github/${username}`);
-        }
-      }}
+      referrerPolicy="no-referrer"
+      className={`${className} rounded-full border border-[#ededed]/10 object-cover bg-raised shrink-0`}
+      onError={() => setCandidateIndex((idx) => idx + 1)}
     />
   );
 };
@@ -45,40 +65,28 @@ export const Navbar: React.FC<NavbarProps> = ({
   user,
   onSelectRepo,
   onOpenImporter,
-  selectedProvider,
-  onChangeProvider,
   onOpenArchitecture,
   onLogout,
 }) => {
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
 
   const handleGitHubLogin = () => {
-    const backendUrl = process.env.NEXT_PUBLIC_API_URL?.replace('/api', '') || 'http://localhost:5000';
-    window.location.href = `${backendUrl}/api/auth/github`;
+    window.location.href = `${getBackendOrigin()}/api/auth/github`;
   };
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-zinc-800 bg-black/90 backdrop-blur-md">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
-        {/* Left: Brand */}
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-white flex items-center justify-center text-black font-bold text-sm shadow-sm">
-            GKA
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-sm tracking-tight text-white">
-                GitHub Assistant
-              </span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-900 text-zinc-400 font-mono">
-                SaaS v2.0
-              </span>
-            </div>
-          </div>
+    <header className="sticky top-0 z-40 w-full h-14 border-b border-[#ededed]/[0.08] bg-deep">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-4">
+        {/* Left: Wordmark */}
+        <div className="flex items-center gap-2 text-ink-primary shrink-0">
+          <BrandMark className="w-5 h-5 text-ink-secondary" />
+          <span className="font-medium text-sm text-ink-primary">
+            GitHub Knowledge Assistant
+          </span>
         </div>
 
-        {/* Center: Repository Selector & Architecture */}
-        <div className="flex items-center gap-2">
+        {/* Center: Active Repository & Architecture */}
+        <div className="flex items-center gap-2 min-w-0">
           {repositories.length > 0 && (
             <div className="relative flex items-center">
               <select
@@ -87,7 +95,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                   const selected = repositories.find((r) => r.id === e.target.value);
                   if (selected) onSelectRepo(selected);
                 }}
-                className="bg-zinc-900 border border-zinc-800 text-zinc-200 text-xs rounded-lg px-3 py-1.5 pr-8 appearance-none cursor-pointer hover:border-zinc-700 transition-colors max-w-[200px] sm:max-w-[260px] truncate focus:outline-none focus:ring-1 focus:ring-zinc-600"
+                aria-label="Select repository"
+                className="h-9 bg-card border border-[#ededed]/[0.08] hover:border-[#ededed]/[0.16] text-ink-primary text-xs font-mono rounded-lg pl-3 pr-8 appearance-none cursor-pointer transition-colors duration-150 ease-craft max-w-[200px] sm:max-w-[260px] truncate focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
               >
                 {repositories.map((repo) => (
                   <option key={repo.id} value={repo.id}>
@@ -95,87 +104,57 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </option>
                 ))}
               </select>
-              <div className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500">
-                <GitBranch className="w-3.5 h-3.5" />
-              </div>
+              <GitBranch
+                className="pointer-events-none w-4 h-4 text-ink-muted absolute right-2.5 top-1/2 -translate-y-1/2"
+                strokeWidth={1.5}
+              />
             </div>
           )}
 
           {activeRepo && onOpenArchitecture && (
             <button
               onClick={onOpenArchitecture}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 text-zinc-300 transition-colors shadow-sm"
-              title="Architecture Map & Summary"
+              className="h-9 flex items-center gap-2 px-3 text-xs font-medium rounded-lg bg-card hover:bg-raised border border-[#ededed]/[0.08] hover:border-[#ededed]/[0.16] text-ink-secondary hover:text-ink-primary transition-colors duration-150 ease-craft focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+              title="Architecture summary"
             >
-              <Database className="w-3.5 h-3.5 text-zinc-400" />
+              <Database className="w-4 h-4 text-ink-muted" strokeWidth={1.5} />
               <span className="hidden sm:inline">Architecture</span>
             </button>
           )}
         </div>
 
-        {/* Right: Controls & Profile */}
-        <div className="flex items-center gap-2.5">
-          {/* Provider Toggle */}
-          <div className="flex items-center bg-zinc-900 border border-zinc-800 p-0.5 rounded-lg text-xs">
-            <button
-              onClick={() => onChangeProvider('groq')}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md transition-all font-medium ${
-                selectedProvider === 'groq'
-                  ? 'bg-zinc-800 text-white shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-              title="Groq Ultra-Fast LLaMA-3.3 70B"
-            >
-              <Zap className="w-3 h-3 text-white" />
-              <span>Groq</span>
-            </button>
-            <button
-              onClick={() => onChangeProvider('gemini')}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md transition-all font-medium ${
-                selectedProvider === 'gemini'
-                  ? 'bg-zinc-800 text-white shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-              title="Google Gemini 2.0 Flash"
-            >
-              <Sparkles className="w-3 h-3 text-white" />
-              <span>Gemini</span>
-            </button>
-          </div>
-
-          {/* Import Button */}
+        {/* Right: Import & Account */}
+        <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={onOpenImporter}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-white hover:bg-zinc-200 text-black transition-all active:scale-95 shadow-sm"
+            className="h-9 flex items-center gap-2 px-3 text-xs font-medium rounded-lg bg-ink-primary hover:bg-white text-canvas transition-[background-color,transform] duration-150 ease-craft active:scale-[0.98] focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
           >
-            <Plus className="w-3.5 h-3.5 text-black" />
+            <Plus className="w-4 h-4" strokeWidth={1.5} />
             <span className="hidden sm:inline">Import</span>
-            <kbd className="hidden lg:inline-flex items-center gap-0.5 ml-0.5 px-1 py-0.2 text-[9px] bg-zinc-200 text-zinc-800 rounded">
-              <Command className="w-2.5 h-2.5" /> K
+            <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[11px] font-mono bg-canvas/10 text-canvas/80 rounded-[4px]">
+              ⌘K
             </kbd>
           </button>
 
-          {/* User GitHub Profile / Login Button */}
           {user ? (
             <div className="relative">
               <button
                 onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
-                className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-zinc-900 border border-zinc-800 transition-colors"
+                className="h-9 flex items-center gap-2 px-2.5 rounded-lg bg-card hover:bg-raised border border-[#ededed]/[0.08] transition-colors duration-150 ease-craft focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
               >
-                <UserAvatar username={user.username} avatarUrl={user.avatarUrl} className="w-6 h-6" />
-                <span className="text-xs font-medium text-zinc-200 hidden md:inline max-w-[120px] truncate">
+                <UserAvatar username={user.username} avatarUrl={user.avatarUrl} className="w-5 h-5" />
+                <span className="text-xs font-medium text-ink-primary hidden md:inline max-w-[120px] truncate">
                   {user.username}
                 </span>
               </button>
 
-              {/* User Dropdown Menu */}
               {isUserMenuOpen && (
-                <div className="absolute right-0 mt-2 w-52 bg-zinc-900 border border-zinc-800 rounded-xl shadow-2xl py-1 z-50 animate-fade-in">
-                  <div className="px-3 py-2 border-b border-zinc-800 flex items-center gap-2.5">
-                    <UserAvatar username={user.username} avatarUrl={user.avatarUrl} className="w-8 h-8" />
+                <div className="absolute right-0 mt-2 w-56 bg-card border border-[#ededed]/[0.12] rounded-xl p-1 z-50 animate-modal-enter shadow-[0_12px_32px_rgba(0,0,0,0.45)]">
+                  <div className="px-3 py-2 border-b border-[#ededed]/[0.08] flex items-center gap-3 mb-1">
+                    <UserAvatar username={user.username} avatarUrl={user.avatarUrl} className="w-7 h-7" />
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-white truncate">{user.name || user.username}</p>
-                      <p className="text-[10px] text-zinc-500 font-mono truncate">@{user.username}</p>
+                      <p className="text-xs font-medium text-ink-primary truncate">{user.name || user.username}</p>
+                      <p className="text-xs text-ink-muted font-mono truncate">@{user.username}</p>
                     </div>
                   </div>
                   <button
@@ -183,10 +162,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                       setIsUserMenuOpen(false);
                       onLogout();
                     }}
-                    className="w-full flex items-center gap-2 px-3 py-2 text-xs text-red-400 hover:bg-zinc-800 hover:text-red-300 transition-colors text-left"
+                    className="w-full h-8 flex items-center gap-2 px-3 text-xs text-semantic-negative hover:bg-raised rounded-lg transition-colors duration-150 ease-craft text-left"
                   >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Sign Out</span>
+                    <LogOut className="w-4 h-4" strokeWidth={1.5} />
+                    <span>Sign out</span>
                   </button>
                 </div>
               )}
@@ -194,12 +173,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           ) : (
             <button
               onClick={handleGitHubLogin}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-zinc-700 text-zinc-200 transition-all shadow-sm"
-              title="Sign in with GitHub for 1-click private repos"
+              className="h-9 flex items-center gap-2 px-3 text-xs font-medium rounded-lg bg-card hover:bg-raised border border-[#ededed]/[0.08] hover:border-[#ededed]/[0.16] text-ink-primary transition-colors duration-150 ease-craft focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+              title="Sign in with GitHub for private repositories"
             >
-              <Github className="w-3.5 h-3.5 text-white" />
-              <span className="hidden sm:inline">Sign in with GitHub</span>
-              <span className="sm:hidden">Login</span>
+              <Github className="w-4 h-4 text-ink-secondary" strokeWidth={1.5} />
+              <span className="hidden sm:inline">Sign in</span>
             </button>
           )}
         </div>

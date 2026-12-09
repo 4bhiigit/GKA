@@ -10,20 +10,26 @@ const config: Config = {
   theme: {
     extend: {
       colors: {
-        background: '#000000',
-        surface: '#09090b',
-        'surface-elevated': '#121215',
-        border: '#27272a',
-        'border-hover': '#3f3f46',
+        deep: '#0f0f10',
+        canvas: '#141415',
+        card: '#19191b',
+        raised: '#232325',
+        ink: {
+          primary: '#ededed',
+          secondary: '#a1a1a6',
+          muted: '#85858b',
+        },
+        semantic: {
+          positive: '#4cc38a',
+          negative: '#e5484d',
+        },
       },
       fontFamily: {
-        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'system-ui', 'sans-serif'],
-        mono: ['JetBrains Mono', 'Fira Code', 'Menlo', 'Consolas', 'monospace'],
+        sans: ['var(--font-geist-sans)', '-apple-system', 'BlinkMacSystemFont', 'system-ui', 'sans-serif'],
+        mono: ['var(--font-geist-mono)', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'monospace'],
       },
-      boxShadow: {
-        subtle: '0 1px 2px 0 rgba(255, 255, 255, 0.05)',
-        glow: '0 0 25px -5px rgba(255, 255, 255, 0.15)',
-        card: '0 4px 20px -2px rgba(0, 0, 0, 0.7)',
+      transitionTimingFunction: {
+        craft: 'cubic-bezier(0.22, 1, 0.36, 1)',
       },
     },
   },

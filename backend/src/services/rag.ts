@@ -17,8 +17,7 @@ export class RAGService {
     repositoryId: string,
     repoName: string,
     userMessage: string,
-    chatHistory: { role: 'user' | 'assistant'; content: string }[] = [],
-    preferredProvider?: 'groq' | 'gemini'
+    chatHistory: { role: 'user' | 'assistant'; content: string }[] = []
   ): Promise<RAGQueryResult> {
     // 1. Generate query embedding
     const queryVector = await EmbeddingService.embedText(userMessage);
@@ -78,7 +77,7 @@ ${contextBlock}
     });
 
     // 7. Invoke streaming LLM
-    const stream = LLMService.streamChat(messages, preferredProvider);
+    const stream = LLMService.streamChat(messages);
 
     return {
       stream,

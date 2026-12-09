@@ -5,7 +5,6 @@ import { Repository, ChatMessage, Citation } from '../lib/types';
 import { streamChat, clearChatHistory } from '../lib/api';
 import {
   Send,
-  Sparkles,
   Bot,
   User as UserIcon,
   Trash2,
@@ -13,8 +12,6 @@ import {
   FileCode,
   Check,
   Copy,
-  Zap,
-  ArrowDown,
   Layers,
   Terminal,
   ShieldAlert,
@@ -61,21 +58,35 @@ const renderTextWithCitations = (text: string, onCitationClick: (c: Citation) =>
 interface ChatInterfaceProps {
   repository: Repository;
   initialMessages?: ChatMessage[];
-  selectedProvider: 'groq' | 'gemini';
   onCitationClick: (citation: Citation) => void;
 }
 
 const QUICK_STARTERS = [
-  { label: 'Architecture Overview', icon: Layers, prompt: 'Provide a comprehensive high-level architecture overview of this repository, its core modules, and entrypoints.' },
-  { label: 'API & Key Routes', icon: Terminal, prompt: 'What are the main API endpoints, routes, or export functions in this codebase and how do they work?' },
-  { label: 'Security & Edge Cases', icon: ShieldAlert, prompt: 'Review this codebase for potential security concerns, unhandled edge cases, or performance bottlenecks.' },
-  { label: 'Getting Started Guide', icon: Compass, prompt: 'How does a developer get started with this repository? What dependencies and configs are required?' },
+  {
+    label: 'Architecture overview',
+    icon: Layers,
+    prompt: 'Summarize the core modules, directory roles, and main entrypoints.',
+  },
+  {
+    label: 'Routes and endpoints',
+    icon: Terminal,
+    prompt: 'List the main API routes or exported handlers and trace their flow.',
+  },
+  {
+    label: 'Security and edge cases',
+    icon: ShieldAlert,
+    prompt: 'Identify authentication checks, validation gaps, or failure modes.',
+  },
+  {
+    label: 'Setup and dependencies',
+    icon: Compass,
+    prompt: 'Explain the required runtime dependencies and environment configuration.',
+  },
 ];
 
 export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   repository,
   initialMessages = [],
-  selectedProvider,
   onCitationClick,
 }) => {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
@@ -95,7 +106,6 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     scrollToBottom();
   }, [messages, isStreaming]);
 
-  // Adjust textarea height dynamically
   const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setInput(e.target.value);
     if (textareaRef.current) {
@@ -134,8 +144,6 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
       await streamChat(
         repository.id,
         userMessage.content,
-        selectedProvider,
-        // On Token
         (token) => {
           setMessages((prev) =>
             prev.map((msg) =>
@@ -145,7 +153,6 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
             )
           );
         },
-        // On Citations
         (citations) => {
           setMessages((prev) =>
             prev.map((msg) =>
@@ -153,7 +160,6 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
             )
           );
         },
-        // On Done
         () => {
           setMessages((prev) =>
             prev.map((msg) =>
@@ -162,14 +168,13 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           );
           setIsStreaming(false);
         },
-        // On Error
         (errorMsg) => {
           setMessages((prev) =>
             prev.map((msg) =>
               msg.id === assistantId
                 ? {
                     ...msg,
-                    content: msg.content + `\n\n⚠️ **Error**: ${errorMsg}`,
+                    content: msg.content + `\n\nError: ${errorMsg}`,
                     isStreaming: false,
                   }
                 : msg
@@ -199,7 +204,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     const mdContent = messages
       .map(
         (m) =>
-          `### ${m.role === 'user' ? '👤 User' : '🤖 Assistant'} (${new Date(
+          `### ${m.role === 'user' ? 'User' : 'Assistant'} (${new Date(
             m.createdAt
           ).toLocaleTimeString()})\n\n${m.content}\n\n${
             m.sourceFiles && m.sourceFiles.length > 0
@@ -235,37 +240,45 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full bg-black text-zinc-100 relative">
-      {/* Top Utility Bar */}
-      <div className="px-4 py-2 bg-[#09090b]/80 border-b border-zinc-800/80 backdrop-blur-sm flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2">
-          <div className="w-2 h-2 rounded-full bg-white animate-pulse" />
-          <span className="text-xs text-zinc-400 font-mono">
-            Provider: <strong className="text-zinc-200 uppercase">{selectedProvider}</strong>
+    <div className="flex flex-col h-full bg-canvas text-ink-primary relative">
+      {/* Top Status Bar */}
+      <div className="h-12 px-4 bg-deep border-b border-[#ededed]/[0.08] flex items-center justify-between shrink-0 gap-4">
+        <div className="flex items-center gap-3 min-w-0 text-xs font-mono tabular-nums text-ink-secondary">
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              repository.status === 'ready'
+                ? 'bg-semantic-positive'
+                : repository.status === 'failed'
+                ? 'bg-semantic-negative'
+                : 'bg-ink-secondary'
+            }`}
+          />
+          <span className="truncate">
+            Gemini 3.5 Flash Lite
           </span>
-          <span className="text-zinc-600">•</span>
-          <span className="text-xs text-zinc-400 font-mono">
-            Indexed: <strong className="text-zinc-200">{repository.fileCount} files</strong> ({repository.chunkCount} chunks)
+          <span className="text-ink-muted">·</span>
+          <span className="text-ink-muted truncate">
+            {repository.fileCount} {repository.fileCount === 1 ? 'file' : 'files'} · {repository.chunkCount} {repository.chunkCount === 1 ? 'chunk' : 'chunks'}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2 shrink-0">
           {messages.length > 0 && (
             <>
               <button
                 onClick={handleExportMarkdown}
-                className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition-colors"
-                title="Export Chat to Markdown (.md)"
+                className="h-8 flex items-center gap-2 px-3 text-xs font-medium text-ink-secondary hover:text-ink-primary hover:bg-raised rounded-lg transition-colors duration-150 ease-craft"
+                title="Export chat as markdown"
               >
-                <Download className="w-3 h-3" />
+                <Download className="w-4 h-4 text-ink-muted" strokeWidth={1.5} />
                 <span className="hidden sm:inline">Export</span>
               </button>
               <button
                 onClick={handleClearHistory}
-                className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-zinc-400 hover:text-red-400 hover:bg-zinc-800 rounded-lg transition-colors"
-                title="Clear Chat History"
+                className="h-8 flex items-center gap-2 px-3 text-xs font-medium text-ink-secondary hover:text-semantic-negative hover:bg-raised rounded-lg transition-colors duration-150 ease-craft"
+                title="Clear chat history"
               >
-                <Trash2 className="w-3 h-3" />
+                <Trash2 className="w-4 h-4 text-ink-muted" strokeWidth={1.5} />
                 <span className="hidden sm:inline">Clear</span>
               </button>
             </>
@@ -273,44 +286,40 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
         </div>
       </div>
 
-      {/* Messages Scroll Area */}
-      <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+      {/* Messages */}
+      <div className="flex-1 overflow-y-auto p-6 space-y-6">
         {messages.length === 0 ? (
-          /* Empty State & Interactive Starters */
-          <div className="h-full flex flex-col items-center justify-center text-center max-w-xl mx-auto space-y-6 py-12 animate-fade-in">
-            <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-white shadow-xl">
-              <Bot className="w-6 h-6" />
-            </div>
+          <div className="h-full flex flex-col items-center justify-center max-w-2xl mx-auto py-8">
+            <div className="w-full space-y-6">
+              <div className="space-y-2">
+                <h3 className="text-lg font-medium text-ink-primary">
+                  Ask about {repository.owner}/{repository.name}
+                </h3>
+                <p className="text-sm text-ink-secondary leading-relaxed">
+                  Questions retrieve matching code chunks from the repository index and attach line-range citations you can inspect side by side.
+                </p>
+              </div>
 
-            <div className="space-y-1.5">
-              <h3 className="text-base font-semibold text-white">
-                Chat with {repository.owner}/{repository.name}
-              </h3>
-              <p className="text-xs text-zinc-400 max-w-md">
-                Ask questions about code logic, architecture, bug hunting, or refactoring. Every answer is grounded with source citations.
-              </p>
-            </div>
-
-            {/* Quick Starters Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full text-left pt-2">
-              {QUICK_STARTERS.map((starter) => {
-                const Icon = starter.icon;
-                return (
-                  <button
-                    key={starter.label}
-                    onClick={() => handleSend(starter.prompt)}
-                    className="p-3 rounded-xl bg-zinc-900/70 hover:bg-zinc-800/90 border border-zinc-800/80 hover:border-zinc-600 transition-all text-left space-y-1 group active:scale-98"
-                  >
-                    <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200 group-hover:text-white">
-                      <Icon className="w-3.5 h-3.5 text-zinc-400 group-hover:text-white transition-colors" />
-                      <span>{starter.label}</span>
-                    </div>
-                    <p className="text-[11px] text-zinc-500 group-hover:text-zinc-400 line-clamp-2 leading-relaxed">
-                      {starter.prompt}
-                    </p>
-                  </button>
-                );
-              })}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
+                {QUICK_STARTERS.map((starter) => {
+                  const Icon = starter.icon;
+                  return (
+                    <button
+                      key={starter.label}
+                      onClick={() => handleSend(starter.prompt)}
+                      className="p-4 rounded-xl bg-card hover:bg-raised border border-[#ededed]/[0.08] hover:border-[#ededed]/[0.16] transition-[background-color,border-color] duration-150 ease-craft text-left space-y-2 group focus:outline-none focus-visible:ring-1 focus-visible:ring-[#ededed]/40"
+                    >
+                      <div className="flex items-center gap-2 text-sm font-medium text-ink-primary">
+                        <Icon className="w-4 h-4 text-ink-muted group-hover:text-ink-secondary shrink-0" strokeWidth={1.5} />
+                        <span>{starter.label}</span>
+                      </div>
+                      <p className="text-xs text-ink-secondary line-clamp-2 leading-relaxed">
+                        {starter.prompt}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         ) : (
@@ -322,36 +331,34 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
               }`}
             >
               {message.role === 'assistant' && (
-                <div className="w-7 h-7 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center text-white shrink-0 mt-0.5 shadow-sm">
-                  <Bot className="w-4 h-4" />
+                <div className="w-8 h-8 rounded-lg bg-card border border-[#ededed]/[0.08] flex items-center justify-center text-ink-secondary shrink-0 mt-0.5">
+                  <Bot className="w-4 h-4" strokeWidth={1.5} />
                 </div>
               )}
 
               <div
-                className={`group relative rounded-2xl px-4 py-3 text-xs leading-relaxed max-w-[88%] sm:max-w-[85%] ${
+                className={`group relative rounded-xl text-sm leading-relaxed max-w-[88%] sm:max-w-[84%] ${
                   message.role === 'user'
-                    ? 'bg-zinc-100 text-black font-medium'
-                    : 'bg-[#0c0c0e] text-zinc-200 border border-zinc-800/90 shadow-lg'
+                    ? 'bg-raised border border-[#ededed]/[0.10] text-ink-primary px-4 py-3'
+                    : 'bg-card border border-[#ededed]/[0.08] text-ink-primary px-5 py-4'
                 }`}
               >
-                {/* Copy Button on Message Hover */}
                 <button
                   onClick={() => copyMessageText(message.content, idx)}
-                  className="absolute top-2 right-2 p-1 rounded bg-zinc-800/60 hover:bg-zinc-700 text-zinc-400 hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
+                  className="w-7 h-7 flex items-center justify-center absolute top-2 right-2 rounded-[6px] bg-raised border border-[#ededed]/[0.08] text-ink-muted hover:text-ink-primary opacity-0 group-hover:opacity-100 transition-opacity duration-150 ease-craft"
                   title="Copy message"
                 >
                   {copiedIndex === idx ? (
-                    <Check className="w-3 h-3 text-white" />
+                    <Check className="w-3.5 h-3.5 text-semantic-positive" strokeWidth={1.5} />
                   ) : (
-                    <Copy className="w-3 h-3" />
+                    <Copy className="w-3.5 h-3.5" strokeWidth={1.5} />
                   )}
                 </button>
 
-                {/* Content Renderer */}
                 {message.role === 'user' ? (
-                  <p className="whitespace-pre-wrap">{message.content}</p>
+                  <p className="whitespace-pre-wrap text-sm">{message.content}</p>
                 ) : (
-                  <div className="prose prose-invert prose-xs max-w-none space-y-2">
+                  <div className="prose prose-invert prose-sm max-w-none space-y-3 text-ink-primary">
                     <ReactMarkdown
                       remarkPlugins={[remarkGfm]}
                       components={{
@@ -400,35 +407,38 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                         code({ node, inline, className, children, ...props }: any) {
                           const match = /language-(\w+)/.exec(className || '');
                           const codeString = String(children).replace(/\n$/, '');
-                          const codeId = `code_${Math.random()}`;
+                          const codeId = `code_${idx}_${codeString.length}_${codeString.slice(0, 24)}`;
 
                           return !inline && match ? (
-                            <div className="relative my-3 rounded-lg overflow-hidden border border-zinc-800 bg-black group/code">
-                              <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-900 border-b border-zinc-800 text-[10px] font-mono text-zinc-400">
-                                <span>{match[1].toUpperCase()}</span>
+                            <div className="relative my-3 rounded-lg overflow-hidden border border-[#ededed]/[0.08] bg-deep">
+                              <div className="h-9 flex items-center justify-between px-3 bg-card border-b border-[#ededed]/[0.08] text-xs font-mono text-ink-muted">
+                                <span>{match[1]}</span>
                                 <button
                                   onClick={() => copyCodeSnippet(codeString, codeId)}
-                                  className="flex items-center gap-1 text-zinc-400 hover:text-white transition-colors"
+                                  className="flex items-center gap-1.5 text-ink-secondary hover:text-ink-primary transition-colors duration-150 ease-craft"
                                 >
                                   {copiedCodeId === codeId ? (
                                     <>
-                                      <Check className="w-3 h-3 text-white" />
-                                      <span className="text-[9px]">Copied</span>
+                                      <Check className="w-3.5 h-3.5 text-semantic-positive" strokeWidth={1.5} />
+                                      <span>Copied</span>
                                     </>
                                   ) : (
                                     <>
-                                      <Copy className="w-3 h-3" />
-                                      <span className="text-[9px]">Copy Code</span>
+                                      <Copy className="w-3.5 h-3.5 text-ink-muted" strokeWidth={1.5} />
+                                      <span>Copy</span>
                                     </>
                                   )}
                                 </button>
                               </div>
-                              <pre className="p-3 overflow-x-auto text-[11px] font-mono text-zinc-200 leading-relaxed">
+                              <pre className="p-3 overflow-x-auto text-xs font-mono text-ink-primary leading-6">
                                 <code>{children}</code>
                               </pre>
                             </div>
                           ) : (
-                            <code className="px-1 py-0.5 rounded bg-zinc-800 border border-zinc-700 font-mono text-[11px] text-zinc-200" {...props}>
+                            <code
+                              className="px-1.5 py-0.5 rounded-[4px] bg-raised border border-[#ededed]/[0.08] font-mono text-xs text-ink-primary"
+                              {...props}
+                            >
                               {children}
                             </code>
                           );
@@ -438,19 +448,17 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                       {message.content}
                     </ReactMarkdown>
 
-                    {/* Streaming token cursor */}
                     {message.isStreaming && (
-                      <span className="inline-block w-1.5 h-3.5 bg-white ml-1 animate-pulse align-middle" />
+                      <span className="inline-block w-1.5 h-4 bg-ink-primary ml-1 align-middle" />
                     )}
                   </div>
                 )}
 
-                {/* Grounded Source Citations */}
                 {message.sourceFiles && message.sourceFiles.length > 0 && (
-                  <div className="mt-3 pt-3 border-t border-zinc-800/80 space-y-1.5">
-                    <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 flex items-center gap-1 font-semibold">
-                      <FileCode className="w-3 h-3 text-zinc-400" />
-                      <span>Verified Citations ({message.sourceFiles.length})</span>
+                  <div className="mt-4 pt-3 border-t border-[#ededed]/[0.08] space-y-2">
+                    <div className="text-xs font-mono text-ink-muted flex items-center gap-2 tabular-nums">
+                      <FileCode className="w-4 h-4 text-ink-muted" strokeWidth={1.5} />
+                      <span>Referenced lines ({message.sourceFiles.length})</span>
                     </div>
                     <div className="flex flex-wrap gap-1">
                       {message.sourceFiles.map((citation, cIdx) => (
@@ -468,8 +476,8 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
               </div>
 
               {message.role === 'user' && (
-                <div className="w-7 h-7 rounded-lg bg-white flex items-center justify-center text-black font-semibold text-xs shrink-0 mt-0.5 shadow-sm">
-                  <UserIcon className="w-4 h-4 text-black" />
+                <div className="w-8 h-8 rounded-lg bg-ink-primary flex items-center justify-center text-canvas shrink-0 mt-0.5">
+                  <UserIcon className="w-4 h-4" strokeWidth={1.5} />
                 </div>
               )}
             </div>
@@ -478,14 +486,14 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Interactive Input Bar */}
-      <div className="p-3 sm:p-4 bg-gradient-to-t from-black via-black to-transparent shrink-0">
+      {/* Composer */}
+      <div className="p-4 bg-canvas border-t border-[#ededed]/[0.08] shrink-0">
         <form
           onSubmit={(e) => {
             e.preventDefault();
             handleSend();
           }}
-          className="max-w-3xl mx-auto relative rounded-xl bg-zinc-900 border border-zinc-800 focus-within:border-zinc-500 transition-all shadow-2xl overflow-hidden"
+          className="max-w-3xl mx-auto rounded-xl bg-card border border-[#ededed]/[0.08] focus-within:border-[#ededed]/25 transition-colors duration-150 ease-craft overflow-hidden"
         >
           <textarea
             ref={textareaRef}
@@ -498,26 +506,26 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
                 handleSend();
               }
             }}
-            placeholder={`Ask anything about ${repository.name}... (Press Enter to send)`}
-            className="w-full bg-transparent px-4 py-3 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none resize-none font-sans leading-relaxed max-h-[180px]"
+            placeholder={`Ask about ${repository.name}`}
+            className="w-full bg-transparent px-4 py-3 text-sm text-ink-primary placeholder-ink-muted focus:outline-none resize-none leading-relaxed max-h-[180px]"
             disabled={isStreaming}
           />
 
-          <div className="px-3 py-1.5 bg-black/40 border-t border-zinc-800/50 flex items-center justify-between text-[10px] text-zinc-500">
+          <div className="px-4 py-2 bg-deep border-t border-[#ededed]/[0.08] flex items-center justify-between text-xs text-ink-muted">
             <span className="font-mono hidden sm:inline">
-              Shift + Enter for new line • Grounded in code index
+              Enter to send · Shift+Enter for newline
             </span>
             <button
               type="submit"
               disabled={!input.trim() || isStreaming}
-              className={`flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold transition-all ${
+              className={`h-8 flex items-center gap-2 px-3 rounded-lg text-xs font-medium transition-[background-color,color,transform] duration-150 ease-craft ${
                 input.trim() && !isStreaming
-                  ? 'bg-white text-black hover:bg-zinc-200 active:scale-95 shadow-md'
-                  : 'bg-zinc-800 text-zinc-600 cursor-not-allowed'
+                  ? 'bg-ink-primary text-canvas hover:bg-white active:scale-[0.98]'
+                  : 'bg-raised text-ink-muted cursor-not-allowed'
               }`}
             >
-              <span>Ask AI</span>
-              <Send className="w-3 h-3" />
+              <span>Ask</span>
+              <Send className="w-3.5 h-3.5" strokeWidth={1.5} />
             </button>
           </div>
         </form>

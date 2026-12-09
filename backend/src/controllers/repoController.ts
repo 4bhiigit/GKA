@@ -1,48 +1,109 @@
-import { Request, Response } from 'express';
+import { Response } from 'express';
 import { prisma } from '../db/prisma';
 import { GitHubService } from '../services/github';
 import { IngestionQueue } from '../services/queue';
 import { VectorStoreService } from '../services/vectorStore';
 import { LLMService } from '../services/llm';
+import { AuthenticatedRequest, hasRepositoryAccess } from '../middleware/auth';
+import { decryptSecret } from '../utils/security';
+import { config } from '../config';
+
+const SAFE_BRANCH_REGEX = /^[A-Za-z0-9._\/-]+$/;
+
+function isValidFilePath(filePath: string): boolean {
+  if (!filePath || filePath.length > 512) return false;
+  if (filePath.includes('\0') || filePath.startsWith('/') || filePath.startsWith('\\')) return false;
+  const segments = filePath.split(/[\\/]/);
+  return !segments.some((seg) => seg === '' || seg === '.' || seg === '..');
+}
+
+async function loadAuthorizedRepo(
+  id: string,
+  req: AuthenticatedRequest,
+  res: Response,
+  includeUser: boolean = false
+) {
+  const repo = await prisma.repository.findUnique({
+    where: { id },
+    include: includeUser ? { user: true } : undefined,
+  });
+
+  if (!repo) {
+    res.status(404).json({ error: 'Repository not found', code: 'NOT_FOUND' });
+    return null;
+  }
+
+  if (!hasRepositoryAccess(repo, req.authUser)) {
+    const status = req.authUser ? 403 : 401;
+    res.status(status).json({
+      error: req.authUser
+        ? 'You do not have permission to access this repository.'
+        : 'Authentication required to access this repository.',
+      code: req.authUser ? 'FORBIDDEN' : 'UNAUTHORIZED',
+    });
+    return null;
+  }
+
+  return repo;
+}
 
 export class RepoController {
   /**
    * POST /api/repos/import
    * Ingest and start indexing a GitHub repository
    */
-  public static async importRepo(req: Request, res: Response): Promise<void> {
+  public static async importRepo(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const { githubUrl, branch } = req.body;
-      const authHeader = req.headers.authorization;
-      const userId = authHeader?.replace('Bearer ', '') || (req.body.userId as string);
+      const { githubUrl, branch } = req.body || {};
+      const authUser = req.authUser;
+
+      if (!authUser && !config.allowGuestAccess) {
+        res.status(401).json({ error: 'Authentication required to import repositories', code: 'UNAUTHORIZED' });
+        return;
+      }
 
       if (!githubUrl || typeof githubUrl !== 'string') {
         res.status(400).json({ error: 'GitHub repository URL is required' });
         return;
       }
 
-      // Check if user is logged in to fetch private repos
-      let userToken: string | undefined = undefined;
-      let validUserId: string | undefined = undefined;
-
-      if (userId) {
-        const user = await prisma.user.findUnique({ where: { id: userId } });
-        if (user) {
-          userToken = user.accessToken;
-          validUserId = user.id;
+      if (branch !== undefined && branch !== null && branch !== '') {
+        if (typeof branch !== 'string' || branch.length > 200 || !SAFE_BRANCH_REGEX.test(branch) || branch.includes('..')) {
+          res.status(400).json({ error: 'Invalid branch name format' });
+          return;
         }
       }
 
-      // Parse owner and repo name
+      // Decrypt user's personal OAuth token if logged in
+      const userToken = authUser?.accessToken ? decryptSecret(authUser.accessToken) : undefined;
+
+      // Strictly parse owner and repo name (prevents SSRF / malformed host injection)
       const { owner, name: repoName } = GitHubService.parseRepoUrl(githubUrl);
       const normalizedUrl = `https://github.com/${owner}/${repoName}`.toLowerCase();
 
-      // Check if already exists in DB
-      let repo = await prisma.repository.findUnique({
-        where: { githubUrl: normalizedUrl },
+      // Verify repository existence and user access on GitHub first
+      const metadata = await GitHubService.getRepoMetadata(owner, repoName, userToken);
+      const targetBranch = (typeof branch === 'string' && branch.trim()) || metadata.defaultBranch;
+
+      if (metadata.isPrivate && !authUser) {
+        res.status(401).json({
+          error: 'Sign in with GitHub is required to import private repositories.',
+          code: 'UNAUTHORIZED',
+        });
+        return;
+      }
+
+      const ownerUserId = authUser?.id ?? null;
+
+      // Scope repository lookup per owner (or guest scope when unauthenticated) to isolate private repos & chats
+      let repo = await prisma.repository.findFirst({
+        where: {
+          githubUrl: normalizedUrl,
+          userId: ownerUserId,
+        },
       });
 
-      // If already ready, return it
+      // If already ready, return it immediately
       if (repo && repo.status === 'ready') {
         res.status(200).json({
           message: 'Repository already indexed and ready',
@@ -51,9 +112,16 @@ export class RepoController {
         return;
       }
 
-      // Fetch metadata from GitHub
-      const metadata = await GitHubService.getRepoMetadata(owner, repoName, userToken);
-      const targetBranch = branch || metadata.defaultBranch;
+      const queue = IngestionQueue.getInstance();
+
+      // Prevent duplicate concurrent ingestion jobs for the same repository
+      if (repo && (repo.status === 'indexing' || repo.status === 'pending') && queue.isActive(repo.id)) {
+        res.status(202).json({
+          message: 'Repository ingestion already in progress',
+          repository: repo,
+        });
+        return;
+      }
 
       if (!repo) {
         repo = await prisma.repository.create({
@@ -64,29 +132,29 @@ export class RepoController {
             defaultBranch: targetBranch,
             description: metadata.description,
             isPrivate: metadata.isPrivate,
-            userId: validUserId,
+            userId: ownerUserId,
             status: 'pending',
             progress: 0,
             progressStage: 'Queued for indexing',
           },
         });
       } else {
-        // Reset existing failed / pending record
+        // Reset existing failed / stale pending record and clear stale vectors
+        await VectorStoreService.deleteRepositoryVectors(repo.id);
         repo = await prisma.repository.update({
           where: { id: repo.id },
           data: {
+            defaultBranch: targetBranch,
+            description: metadata.description,
             status: 'pending',
             progress: 0,
             progressStage: 'Queued for re-indexing',
             errorMessage: null,
-            userId: validUserId || repo.userId,
             isPrivate: metadata.isPrivate,
           },
         });
       }
 
-      // Enqueue non-blocking ingestion
-      const queue = IngestionQueue.getInstance();
       await queue.enqueue(repo.id, metadata.owner, metadata.name, targetBranch, userToken);
 
       res.status(202).json({
@@ -94,23 +162,22 @@ export class RepoController {
         repository: repo,
       });
     } catch (error: any) {
-      console.error('[RepoController] importRepo error:', error);
-      res.status(400).json({ error: error.message || 'Failed to import repository' });
+      const status = error.statusCode && Number.isInteger(error.statusCode) ? error.statusCode : 400;
+      console.error('[RepoController] importRepo error:', error.message);
+      res.status(status).json({ error: error.message || 'Failed to import repository' });
     }
   }
 
   /**
    * GET /api/repos
-   * List all repositories
+   * List repositories belonging to current user + public unowned guest repositories
    */
-  public static async listRepos(req: Request, res: Response): Promise<void> {
+  public static async listRepos(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const authHeader = req.headers.authorization;
-      const userId = authHeader?.replace('Bearer ', '') || (req.query.userId as string);
-
-      const whereClause = userId
-        ? { OR: [{ userId }, { userId: null }] }
-        : {};
+      const authUser = req.authUser;
+      const whereClause = authUser
+        ? { OR: [{ userId: authUser.id }, { userId: null, isPrivate: false }] }
+        : { userId: null, isPrivate: false };
 
       const repos = await prisma.repository.findMany({
         where: whereClause,
@@ -118,7 +185,7 @@ export class RepoController {
       });
       res.json({ repositories: repos });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Failed to list repositories' });
     }
   }
 
@@ -126,21 +193,15 @@ export class RepoController {
    * GET /api/repos/:id
    * Get single repository details
    */
-  public static async getRepo(req: Request, res: Response): Promise<void> {
+  public static async getRepo(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const id = String(req.params.id);
-      const repo = await prisma.repository.findUnique({
-        where: { id },
-      });
-
-      if (!repo) {
-        res.status(404).json({ error: 'Repository not found' });
-        return;
-      }
+      const repo = await loadAuthorizedRepo(id, req, res);
+      if (!repo) return;
 
       res.json({ repository: repo });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Failed to fetch repository' });
     }
   }
 
@@ -148,32 +209,17 @@ export class RepoController {
    * GET /api/repos/:id/status
    * Get real-time ingestion status
    */
-  public static async getRepoStatus(req: Request, res: Response): Promise<void> {
+  public static async getRepoStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const id = String(req.params.id);
+      const repo = await loadAuthorizedRepo(id, req, res);
+      if (!repo) return;
+
       const queue = IngestionQueue.getInstance();
       const liveProgress = queue.getProgress(id);
 
       if (liveProgress) {
         res.json({ progress: liveProgress });
-        return;
-      }
-
-      const repo = await prisma.repository.findUnique({
-        where: { id },
-        select: {
-          id: true,
-          status: true,
-          progress: true,
-          progressStage: true,
-          fileCount: true,
-          chunkCount: true,
-          errorMessage: true,
-        },
-      });
-
-      if (!repo) {
-        res.status(404).json({ error: 'Repository not found' });
         return;
       }
 
@@ -190,7 +236,7 @@ export class RepoController {
         },
       });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Failed to fetch repository status' });
     }
   }
 
@@ -198,14 +244,20 @@ export class RepoController {
    * GET /api/repos/:id/status/stream
    * Server-Sent Events stream for live ingestion progress
    */
-  public static getRepoStatusStream(req: Request, res: Response): void {
+  public static async getRepoStatusStream(req: AuthenticatedRequest, res: Response): Promise<void> {
     const id = String(req.params.id);
+    const repo = await loadAuthorizedRepo(id, req, res);
+    if (!repo) return;
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
 
     const queue = IngestionQueue.getInstance();
+
+    const cleanup = () => {
+      queue.off('progress', onProgress);
+    };
 
     const onProgress = (prog: any) => {
       if (prog.repositoryId === id) {
@@ -217,12 +269,16 @@ export class RepoController {
       }
     };
 
+    const currentProgress = queue.getProgress(id);
+    if (currentProgress) {
+      res.write(`data: ${JSON.stringify(currentProgress)}\n\n`);
+      if (currentProgress.status === 'ready' || currentProgress.status === 'failed') {
+        res.end();
+        return;
+      }
+    }
+
     queue.on('progress', onProgress);
-
-    const cleanup = () => {
-      queue.off('progress', onProgress);
-    };
-
     req.on('close', cleanup);
   }
 
@@ -230,23 +286,16 @@ export class RepoController {
    * GET /api/repos/:id/files
    * Get file tree hierarchy
    */
-  public static async getRepoFiles(req: Request, res: Response): Promise<void> {
+  public static async getRepoFiles(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const id = String(req.params.id);
-      const repo = await prisma.repository.findUnique({
-        where: { id },
-        select: { fileTree: true, name: true, owner: true },
-      });
-
-      if (!repo) {
-        res.status(404).json({ error: 'Repository not found' });
-        return;
-      }
+      const repo = await loadAuthorizedRepo(id, req, res);
+      if (!repo) return;
 
       const tree = repo.fileTree ? JSON.parse(repo.fileTree) : [];
       res.json({ files: tree });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Failed to fetch repository files' });
     }
   }
 
@@ -254,29 +303,29 @@ export class RepoController {
    * GET /api/repos/:id/file
    * Fetch specific raw file content and metadata from GitHub
    */
-  public static async getRepoFile(req: Request, res: Response): Promise<void> {
+  public static async getRepoFile(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const id = String(req.params.id);
       const filePath = String(req.query.path || '');
       const refQuery = req.query.ref as string | undefined;
 
-      if (!filePath) {
-        res.status(400).json({ error: 'File path query parameter (?path=...) is required' });
+      if (!isValidFilePath(filePath)) {
+        res.status(400).json({ error: 'Valid file path query parameter (?path=...) is required' });
         return;
       }
 
-      const repo = await prisma.repository.findUnique({
-        where: { id },
-        include: { user: true },
-      });
-
-      if (!repo) {
-        res.status(404).json({ error: 'Repository not found' });
+      if (refQuery !== undefined && (!SAFE_BRANCH_REGEX.test(refQuery) || refQuery.includes('..'))) {
+        res.status(400).json({ error: 'Invalid ref query parameter' });
         return;
       }
+
+      const repo = await loadAuthorizedRepo(id, req, res, true);
+      if (!repo) return;
 
       const branch = refQuery || repo.defaultBranch || 'main';
-      const userToken = repo.user?.accessToken || undefined;
+      const repoWithUser = repo as typeof repo & { user?: { accessToken: string } | null };
+      const rawStoredToken = repoWithUser.user?.accessToken || req.authUser?.accessToken;
+      const userToken = rawStoredToken ? decryptSecret(rawStoredToken) : undefined;
 
       try {
         const fileDetails = await GitHubService.fetchFileWithDetails(
@@ -284,7 +333,8 @@ export class RepoController {
           repo.name,
           branch,
           filePath,
-          userToken
+          userToken,
+          repo.isPrivate
         );
 
         res.json(fileDetails);
@@ -313,10 +363,10 @@ export class RepoController {
           return;
         }
 
-        res.status(500).json({ error: err.message || 'Failed to fetch file content from GitHub' });
+        res.status(502).json({ error: 'Failed to fetch file content from GitHub' });
       }
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Failed to load repository file' });
     }
   }
 
@@ -324,19 +374,14 @@ export class RepoController {
    * POST /api/repos/:id/summary
    * Trigger or retrieve architecture overview summary
    */
-  public static async getSummary(req: Request, res: Response): Promise<void> {
+  public static async getSummary(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const id = String(req.params.id);
-      const repo = await prisma.repository.findUnique({
-        where: { id },
-      });
+      const repo = await loadAuthorizedRepo(id, req, res);
+      if (!repo) return;
 
-      if (!repo) {
-        res.status(404).json({ error: 'Repository not found' });
-        return;
-      }
-
-      if (repo.summary) {
+      const forceRefresh = req.body?.refresh === true;
+      if (repo.summary && !forceRefresh) {
         res.json({ summary: repo.summary });
         return;
       }
@@ -346,14 +391,16 @@ export class RepoController {
         `Repository: ${repo.owner}/${repo.name}\nDescription: ${repo.description || 'None'}\nLanguages: ${repo.languages || '{}'}`
       );
 
-      await prisma.repository.update({
-        where: { id },
-        data: { summary },
-      });
+      if (summary && !summary.startsWith('Summary generation unavailable')) {
+        await prisma.repository.update({
+          where: { id },
+          data: { summary },
+        });
+      }
 
       res.json({ summary });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Failed to generate architecture summary' });
     }
   }
 
@@ -361,9 +408,11 @@ export class RepoController {
    * DELETE /api/repos/:id
    * Delete repository, chat history and vector index
    */
-  public static async deleteRepo(req: Request, res: Response): Promise<void> {
+  public static async deleteRepo(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const id = String(req.params.id);
+      const repo = await loadAuthorizedRepo(id, req, res);
+      if (!repo) return;
 
       await VectorStoreService.deleteRepositoryVectors(id);
 
@@ -373,7 +422,7 @@ export class RepoController {
 
       res.json({ message: 'Repository deleted successfully' });
     } catch (error: any) {
-      res.status(500).json({ error: error.message });
+      res.status(500).json({ error: 'Failed to delete repository' });
     }
   }
 }

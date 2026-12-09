@@ -134,7 +134,7 @@ export class UserController {
     await VectorStoreService.init();
 
     const sampleText = 'function calculateTotal(price: number, tax: number): number { return price * (1 + tax); }';
-    const vector = await EmbeddingService.embedText(sampleText);
+    const { vector } = await EmbeddingService.embedText(sampleText);
 
     if (!Array.isArray(vector) || vector.length !== 768) {
       throw new Error(`Expected 768-dim embedding vector, got ${vector?.length}`);
@@ -249,7 +249,7 @@ export class UserController {
       tokenEstimate: 35,
     };
 
-    const chunkVector = await EmbeddingService.embedText(authCodeChunk.content);
+    const { vector: chunkVector } = await EmbeddingService.embedText(authCodeChunk.content);
     await VectorStoreService.upsertChunks(testRagRepoId, [authCodeChunk], [chunkVector]);
 
     const ragResult = await RAGService.queryCodebase(

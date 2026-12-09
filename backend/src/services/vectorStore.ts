@@ -3,6 +3,7 @@ import path from 'path';
 import { QdrantClient } from '@qdrant/js-client-rest';
 import { config } from '../config';
 import { CodeChunk, VectorSearchResult } from '../types';
+import { EmbeddingSpace } from './embedding';
 
 interface StoredVectorItem {
   id: string;
@@ -13,6 +14,40 @@ interface StoredVectorItem {
   content: string;
   language: string;
   vector: number[];
+  embeddingSpace?: EmbeddingSpace;
+}
+
+const STOP_WORDS = new Set([
+  'the', 'is', 'in', 'at', 'of', 'on', 'to', 'for', 'and', 'or', 'a', 'an', 'how',
+  'what', 'where', 'why', 'when', 'does', 'do', 'this', 'that', 'with', 'from', 'are',
+  'code', 'codebase', 'file', 'files', 'repo', 'repository', 'explain', 'work', 'works',
+]);
+
+function extractQueryTerms(queryText: string): string[] {
+  return Array.from(
+    new Set(
+      queryText
+        .toLowerCase()
+        .split(/[^a-z0-9_.-]+/)
+        .filter((t) => t.length >= 2 && !STOP_WORDS.has(t))
+    )
+  );
+}
+
+function computeLexicalScore(filePath: string, content: string, terms: string[]): number {
+  if (!terms.length) return 0;
+  const pathLower = filePath.toLowerCase();
+  const contentLower = content.toLowerCase();
+
+  let matchedWeight = 0;
+  for (const term of terms) {
+    if (pathLower.includes(term)) {
+      matchedWeight += 1.5;
+    } else if (contentLower.includes(term)) {
+      matchedWeight += 1.0;
+    }
+  }
+  return Math.min(1, matchedWeight / terms.length);
 }
 
 export class VectorStoreService {
@@ -20,9 +55,6 @@ export class VectorStoreService {
   private static readonly QDRANT_COLLECTION = 'gka_codebase_chunks';
   private static readonly STORAGE_DIR = path.resolve(__dirname, '../../.storage');
 
-  /**
-   * Initialize vector storage (creates local directory or Qdrant collection)
-   */
   public static async init(): Promise<void> {
     if (config.vectorStoreType === 'qdrant') {
       try {
@@ -31,9 +63,8 @@ export class VectorStoreService {
           apiKey: config.qdrantApiKey || undefined,
         });
 
-        // Ensure collection exists
         const collections = await this.qdrantClient.getCollections();
-        const exists = collections.collections.some(c => c.name === this.QDRANT_COLLECTION);
+        const exists = collections.collections.some((c) => c.name === this.QDRANT_COLLECTION);
 
         if (!exists) {
           await this.qdrantClient.createCollection(this.QDRANT_COLLECTION, {
@@ -50,9 +81,22 @@ export class VectorStoreService {
       }
     }
 
-    // Ensure local storage directory exists for embedded mode
     if (!fs.existsSync(this.STORAGE_DIR)) {
       fs.mkdirSync(this.STORAGE_DIR, { recursive: true });
+    }
+  }
+
+  /**
+   * Detect which embedding space was used to index a repository so query vectors always match.
+   */
+  public static getRepositoryEmbeddingSpace(repositoryId: string): EmbeddingSpace | undefined {
+    const repoFile = path.join(this.STORAGE_DIR, `repo_${repositoryId}.json`);
+    if (!fs.existsSync(repoFile)) return undefined;
+    try {
+      const items: StoredVectorItem[] = JSON.parse(fs.readFileSync(repoFile, 'utf-8'));
+      return items[0]?.embeddingSpace;
+    } catch {
+      return undefined;
     }
   }
 
@@ -62,7 +106,8 @@ export class VectorStoreService {
   public static async upsertChunks(
     repositoryId: string,
     chunks: CodeChunk[],
-    vectors: number[][]
+    vectors: number[][],
+    embeddingSpace: EmbeddingSpace = 'gemini'
   ): Promise<void> {
     if (!chunks.length) return;
 
@@ -78,10 +123,10 @@ export class VectorStoreService {
             endLine: chunk.endLine,
             content: chunk.content,
             language: chunk.language,
+            embeddingSpace,
           },
         }));
 
-        // Batch upload to Qdrant
         const batchSize = 50;
         for (let i = 0; i < points.length; i += batchSize) {
           await this.qdrantClient.upsert(this.QDRANT_COLLECTION, {
@@ -95,7 +140,6 @@ export class VectorStoreService {
       }
     }
 
-    // Embedded Vector Storage implementation (deduplicate by chunk id)
     const repoFile = path.join(this.STORAGE_DIR, `repo_${repositoryId}.json`);
     const itemMap = new Map<string, StoredVectorItem>();
 
@@ -121,6 +165,7 @@ export class VectorStoreService {
         content: chunk.content,
         language: chunk.language,
         vector: vectors[index],
+        embeddingSpace,
       });
     });
 
@@ -128,13 +173,16 @@ export class VectorStoreService {
   }
 
   /**
-   * Search for top-K most similar chunks for a given query vector
+   * Search for top-K most relevant chunks using hybrid semantic similarity + lexical code path boost
    */
   public static async search(
     repositoryId: string,
     queryVector: number[],
-    topK: number = 6
+    topK: number = 6,
+    queryText?: string
   ): Promise<VectorSearchResult[]> {
+    const queryTerms = queryText ? extractQueryTerms(queryText) : [];
+
     if (config.vectorStoreType === 'qdrant' && this.qdrantClient) {
       try {
         const clientAny = this.qdrantClient as any;
@@ -143,12 +191,7 @@ export class VectorStoreService {
           const searchResult = await searchFn(this.QDRANT_COLLECTION, {
             vector: queryVector,
             filter: {
-              must: [
-                {
-                  key: 'repositoryId',
-                  match: { value: repositoryId },
-                },
-              ],
+              must: [{ key: 'repositoryId', match: { value: repositoryId } }],
             },
             limit: topK,
           });
@@ -169,7 +212,6 @@ export class VectorStoreService {
       }
     }
 
-    // Embedded Vector Search (Cosine Similarity)
     const repoFile = path.join(this.STORAGE_DIR, `repo_${repositoryId}.json`);
     if (!fs.existsSync(repoFile)) {
       return [];
@@ -179,8 +221,11 @@ export class VectorStoreService {
       const data = fs.readFileSync(repoFile, 'utf-8');
       const items: StoredVectorItem[] = JSON.parse(data);
 
-      const scoredItems = items.map(item => {
-        const score = this.calculateCosineSimilarity(queryVector, item.vector);
+      const scoredItems = items.map((item) => {
+        const semanticScore = Math.max(0, this.calculateCosineSimilarity(queryVector, item.vector));
+        const lexicalScore = computeLexicalScore(item.filePath, item.content, queryTerms);
+        const score = queryTerms.length > 0 ? semanticScore * 0.72 + lexicalScore * 0.28 : semanticScore;
+
         return {
           id: item.id,
           repositoryId: item.repositoryId,
@@ -195,26 +240,17 @@ export class VectorStoreService {
 
       scoredItems.sort((a, b) => b.score - a.score);
       return scoredItems.slice(0, topK);
-    } catch (err) {
+    } catch {
       return [];
     }
   }
 
-  /**
-   * Delete vector index for a repository
-   */
   public static async deleteRepositoryVectors(repositoryId: string): Promise<void> {
-    // Delete from Qdrant if active
     if (config.vectorStoreType === 'qdrant' && this.qdrantClient) {
       try {
         await this.qdrantClient.delete(this.QDRANT_COLLECTION, {
           filter: {
-            must: [
-              {
-                key: 'repositoryId',
-                match: { value: repositoryId },
-              },
-            ],
+            must: [{ key: 'repositoryId', match: { value: repositoryId } }],
           },
         });
       } catch (err: any) {
@@ -222,7 +258,6 @@ export class VectorStoreService {
       }
     }
 
-    // Delete local embedded file
     const repoFile = path.join(this.STORAGE_DIR, `repo_${repositoryId}.json`);
     if (fs.existsSync(repoFile)) {
       try {
@@ -231,9 +266,6 @@ export class VectorStoreService {
     }
   }
 
-  /**
-   * Compute Cosine Similarity between two normalized vectors
-   */
   private static calculateCosineSimilarity(vecA: number[], vecB: number[]): number {
     if (vecA.length !== vecB.length || vecA.length === 0) {
       return 0;

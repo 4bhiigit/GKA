@@ -189,7 +189,7 @@ export class IngestionQueue extends EventEmitter {
       );
 
       const chunkTexts = allChunks.map((c) => `File: ${c.filePath}\nLanguage: ${c.language}\n${c.content}`);
-      const vectors = await EmbeddingService.embedBatch(chunkTexts);
+      const { vectors, space } = await EmbeddingService.embedBatchWithSpace(chunkTexts, 'document');
 
       // 4. Store in vector database
       await this.updateStage(
@@ -201,7 +201,7 @@ export class IngestionQueue extends EventEmitter {
         allChunks.length
       );
 
-      await VectorStoreService.upsertChunks(repositoryId, allChunks, vectors);
+      await VectorStoreService.upsertChunks(repositoryId, allChunks, vectors, space);
 
       // 5. Generate Architecture Summary
       await this.updateStage(

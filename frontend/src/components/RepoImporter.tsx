@@ -8,6 +8,9 @@ import { Repository, IngestionProgress, User, GitHubUserRepo } from '../lib/type
 interface RepoImporterProps {
   isOpen: boolean;
   user: User | null;
+  initialUrl?: string;
+  initialBranch?: string;
+  autoStart?: boolean;
   onClose: () => void;
   onSuccess: (repo: Repository) => void;
 }
@@ -18,7 +21,15 @@ const SAMPLE_REPOS = [
   { name: 'fastify/fastify-jwt', url: 'https://github.com/fastify/fastify-jwt', label: 'fastify-jwt' },
 ];
 
-export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClose, onSuccess }) => {
+export const RepoImporter: React.FC<RepoImporterProps> = ({
+  isOpen,
+  user,
+  initialUrl,
+  initialBranch,
+  autoStart = false,
+  onClose,
+  onSuccess,
+}) => {
   const [activeTab, setActiveTab] = useState<'url' | 'my-repos'>('url');
   const [url, setUrl] = useState('');
   const [branch, setBranch] = useState('');
@@ -32,6 +43,19 @@ export const RepoImporter: React.FC<RepoImporterProps> = ({ isOpen, user, onClos
   const [loadingUserRepos, setLoadingUserRepos] = useState(false);
   const [userReposError, setUserReposError] = useState<string | null>(null);
   const [repoSearch, setRepoSearch] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialUrl) {
+      setActiveTab('url');
+      setUrl(initialUrl);
+      setBranch(initialBranch || '');
+      if (autoStart) {
+        handleSubmit(initialUrl, initialBranch);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialUrl, initialBranch, autoStart]);
 
   useEffect(() => {
     if (isOpen && user && activeTab === 'my-repos' && userRepos.length === 0 && !userReposError) {

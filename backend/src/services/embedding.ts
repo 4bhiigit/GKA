@@ -1,8 +1,15 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenerativeAI, TaskType } from '@google/generative-ai';
 import { config } from '../config';
 
 const EMBEDDING_DIMENSIONS = 768;
 const GEMINI_EMBEDDING_MODELS = ['gemini-embedding-001', 'gemini-embedding-2'];
+
+export type EmbeddingSpace = 'gemini' | 'local';
+
+export interface BatchEmbeddingResult {
+  vectors: number[][];
+  space: EmbeddingSpace;
+}
 
 export class EmbeddingService {
   private static geminiClient: GoogleGenerativeAI | null = null;
@@ -15,20 +22,44 @@ export class EmbeddingService {
   }
 
   /**
-   * Generate an embedding vector for a single text string
+   * Generate an embedding vector for a single query or document text
    */
-  public static async embedText(text: string): Promise<number[]> {
-    const vectors = await this.embedBatch([text]);
-    return vectors[0] || this.createLocalFallbackVector(text, EMBEDDING_DIMENSIONS);
+  public static async embedText(
+    text: string,
+    purpose: 'query' | 'document' = 'query',
+    forcedSpace?: EmbeddingSpace
+  ): Promise<{ vector: number[]; space: EmbeddingSpace }> {
+    if (forcedSpace === 'local') {
+      return { vector: this.createLocalFallbackVector(text, EMBEDDING_DIMENSIONS), space: 'local' };
+    }
+
+    const res = await this.embedBatchWithSpace([text], purpose);
+    return {
+      vector: res.vectors[0] || this.createLocalFallbackVector(text, EMBEDDING_DIMENSIONS),
+      space: res.space,
+    };
   }
 
   /**
-   * Batch generate embeddings with model fallback and deterministic local fallback
+   * Compatibility helper returning raw embedding vectors
    */
   public static async embedBatch(texts: string[]): Promise<number[][]> {
-    if (!texts.length) return [];
+    const res = await this.embedBatchWithSpace(texts, 'document');
+    return res.vectors;
+  }
+
+  /**
+   * Batch generate embeddings using Gemini batchEmbedContents (up to 50 chunks per HTTP call)
+   * with retry/backoff, returning both the vectors and the exact vector space used.
+   */
+  public static async embedBatchWithSpace(
+    texts: string[],
+    purpose: 'query' | 'document' = 'document'
+  ): Promise<BatchEmbeddingResult> {
+    if (!texts.length) return { vectors: [], space: 'local' };
 
     const gemini = this.getGeminiClient();
+    const taskType = purpose === 'query' ? TaskType.RETRIEVAL_QUERY : TaskType.RETRIEVAL_DOCUMENT;
 
     if (gemini && config.embeddingProvider === 'gemini') {
       const modelsToTry = Array.from(new Set([config.geminiEmbeddingModel, ...GEMINI_EMBEDDING_MODELS]));
@@ -37,29 +68,49 @@ export class EmbeddingService {
         try {
           const model = gemini.getGenerativeModel({ model: modelName });
           const results: number[][] = [];
-          const batchSize = 15;
+          const batchSize = 50;
 
           for (let i = 0; i < texts.length; i += batchSize) {
             const chunkBatch = texts.slice(i, i + batchSize);
-            const batchPromises = chunkBatch.map(async (text) => {
-              const cleanText = text.slice(0, 8000);
-              const request = {
-                content: { role: 'user', parts: [{ text: cleanText }] },
-                outputDimensionality: EMBEDDING_DIMENSIONS,
-              } as any;
-              const res = await model.embedContent(request);
-              return res.embedding.values;
-            });
+            let batchVectors: number[][] | null = null;
+            let lastErr: any = null;
 
-            const batchVectors = await Promise.all(batchPromises);
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              try {
+                const requests = chunkBatch.map((text) => ({
+                  content: { role: 'user', parts: [{ text: text.slice(0, 8000) }] },
+                  taskType,
+                  outputDimensionality: EMBEDDING_DIMENSIONS,
+                })) as any[];
+
+                const res = await model.batchEmbedContents({ requests });
+                if (!res?.embeddings || res.embeddings.length !== chunkBatch.length) {
+                  throw new Error('Unexpected batchEmbedContents response length');
+                }
+                batchVectors = res.embeddings.map((e) => e.values);
+                break;
+              } catch (err: any) {
+                lastErr = err;
+                const msg = String(err?.message || '');
+                const isTransient = msg.includes('429') || msg.includes('503') || msg.includes('500') || msg.includes('fetch');
+                if (!isTransient || attempt === 3) {
+                  throw err;
+                }
+                await new Promise((r) => setTimeout(r, 800 * attempt));
+              }
+            }
+
+            if (!batchVectors) {
+              throw lastErr || new Error('Batch embedding failed');
+            }
             results.push(...batchVectors);
 
             if (i + batchSize < texts.length) {
-              await new Promise((r) => setTimeout(r, 200));
+              await new Promise((r) => setTimeout(r, 250));
             }
           }
 
-          return results;
+          return { vectors: results, space: 'gemini' };
         } catch (err: any) {
           console.warn(`[EmbeddingService] Gemini embedding model ${modelName} error: ${err.message}`);
         }
@@ -68,7 +119,10 @@ export class EmbeddingService {
       console.warn('[EmbeddingService] All Gemini embedding models failed. Using high-dimension local fallback.');
     }
 
-    return texts.map((t) => this.createLocalFallbackVector(t, EMBEDDING_DIMENSIONS));
+    return {
+      vectors: texts.map((t) => this.createLocalFallbackVector(t, EMBEDDING_DIMENSIONS)),
+      space: 'local',
+    };
   }
 
   /**

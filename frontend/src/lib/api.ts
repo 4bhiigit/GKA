@@ -183,8 +183,8 @@ export async function fetchRepoFiles(id: string): Promise<FileNode[]> {
     headers: getAuthHeaders(),
     credentials: 'include',
   });
-  if (!res.ok) throw new Error('Failed to fetch files');
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiRequestError(data.error || 'Failed to fetch files', res.status, data.code);
   return data.files || [];
 }
 
@@ -366,8 +366,8 @@ export async function fetchChatHistory(repositoryId: string): Promise<ChatMessag
     headers: getAuthHeaders(),
     credentials: 'include',
   });
-  if (!res.ok) throw new Error('Failed to fetch chat history');
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiRequestError(data.error || 'Failed to fetch chat history', res.status, data.code);
   return data.chats || [];
 }
 
@@ -389,7 +389,7 @@ export async function streamChat(
   onToken: (token: string) => void,
   onCitations: (citations: Citation[]) => void,
   onDone: () => void,
-  onError: (err: string) => void
+  onError: (err: string, code?: string) => void
 ): Promise<() => void> {
   const controller = new AbortController();
 
@@ -407,7 +407,8 @@ export async function streamChat(
 
     if (!response.ok) {
       const errData = await response.json().catch(() => ({ error: 'Chat request failed' }));
-      onError(errData.error || `HTTP Error ${response.status}`);
+      const code = errData.code || (response.status === 404 ? 'NOT_FOUND' : undefined);
+      onError(errData.error || `HTTP Error ${response.status}`, code);
       return () => {};
     }
 

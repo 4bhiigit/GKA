@@ -61,6 +61,7 @@ export default function Home() {
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
 
   const [isImporterOpen, setIsImporterOpen] = useState(false);
+  const [importerSeed, setImporterSeed] = useState<{ url?: string; branch?: string; autoStart?: boolean }>({});
   const [isArchModalOpen, setIsArchModalOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
@@ -130,8 +131,15 @@ export default function Home() {
         } else {
           clearStoredSession();
           setUser(null);
+          if (typeof window !== 'undefined' && sessionStorage.getItem('gka_guest') === '1') {
+            setGuestMode(true);
+            loadRepositories();
+          }
         }
       });
+    } else if (typeof window !== 'undefined' && sessionStorage.getItem('gka_guest') === '1') {
+      setGuestMode(true);
+      loadRepositories();
     }
   }, []);
 
@@ -209,6 +217,9 @@ export default function Home() {
 
   const handleLogout = async () => {
     await logoutSession();
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('gka_guest');
+    }
     setUser(null);
     setGuestMode(false);
     setRepositories([]);
@@ -222,8 +233,21 @@ export default function Home() {
   };
 
   const handleEnterGuestMode = () => {
+    if (typeof window !== 'undefined') {
+      sessionStorage.setItem('gka_guest', '1');
+    }
     setGuestMode(true);
     loadRepositories();
+  };
+
+  const handleReindexActiveRepo = () => {
+    if (!activeRepo) return;
+    setImporterSeed({
+      url: activeRepo.githubUrl,
+      branch: activeRepo.defaultBranch,
+      autoStart: true,
+    });
+    setIsImporterOpen(true);
   };
 
   // 1. Landing Screen
@@ -557,6 +581,11 @@ export default function Home() {
                   onCitationClick={(citation) => {
                     openFileInCodeViewer(citation.filePath, [citation.startLine, citation.endLine]);
                   }}
+                  onReindexRepo={handleReindexActiveRepo}
+                  onBackToRepos={() => {
+                    loadRepositories();
+                    setActiveTab('dashboard');
+                  }}
                 />
               </div>
             </main>
@@ -647,8 +676,17 @@ export default function Home() {
       <RepoImporter
         isOpen={isImporterOpen}
         user={user}
-        onClose={() => setIsImporterOpen(false)}
-        onSuccess={handleImportSuccess}
+        initialUrl={importerSeed.url}
+        initialBranch={importerSeed.branch}
+        autoStart={importerSeed.autoStart}
+        onClose={() => {
+          setIsImporterOpen(false);
+          setImporterSeed({});
+        }}
+        onSuccess={(repo) => {
+          setImporterSeed({});
+          handleImportSuccess(repo);
+        }}
       />
 
       {activeRepo && (

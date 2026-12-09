@@ -59,6 +59,8 @@ interface ChatInterfaceProps {
   repository: Repository;
   initialMessages?: ChatMessage[];
   onCitationClick: (citation: Citation) => void;
+  onReindexRepo?: () => void;
+  onBackToRepos?: () => void;
 }
 
 const QUICK_STARTERS = [
@@ -88,10 +90,13 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
   repository,
   initialMessages = [],
   onCitationClick,
+  onReindexRepo,
+  onBackToRepos,
 }) => {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [input, setInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
+  const [repoMissing, setRepoMissing] = useState(false);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
 
@@ -168,7 +173,10 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           );
           setIsStreaming(false);
         },
-        (errorMsg) => {
+        (errorMsg, errorCode) => {
+          if (errorCode === 'NOT_FOUND' || errorMsg.toLowerCase().includes('repository not found')) {
+            setRepoMissing(true);
+          }
           setMessages((prev) =>
             prev.map((msg) =>
               msg.id === assistantId
@@ -487,7 +495,34 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
       </div>
 
       {/* Composer */}
-      <div className="p-4 bg-canvas border-t border-[#ededed]/[0.08] shrink-0">
+      <div className="p-4 bg-canvas border-t border-[#ededed]/[0.08] shrink-0 space-y-3">
+        {repoMissing && (
+          <div className="max-w-3xl mx-auto p-3 rounded-xl bg-card border border-[#ededed]/[0.12] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-ink-secondary leading-relaxed">
+              This repository index is no longer on the server after a backend restart. Re-index it to continue chatting.
+            </p>
+            <div className="flex items-center gap-2 shrink-0">
+              {onBackToRepos && (
+                <button
+                  type="button"
+                  onClick={onBackToRepos}
+                  className="h-8 px-3 rounded-lg bg-deep hover:bg-raised border border-[#ededed]/[0.08] text-xs text-ink-secondary hover:text-ink-primary transition-colors duration-150 ease-craft"
+                >
+                  Repositories
+                </button>
+              )}
+              {onReindexRepo && (
+                <button
+                  type="button"
+                  onClick={onReindexRepo}
+                  className="h-8 px-3 rounded-lg bg-ink-primary hover:bg-white text-canvas text-xs font-medium transition-colors duration-150 ease-craft"
+                >
+                  Re-index repository
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         <form
           onSubmit={(e) => {
             e.preventDefault();

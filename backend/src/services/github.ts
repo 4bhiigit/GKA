@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { AxiosRequestConfig } from 'axios';
 import crypto from 'crypto';
 import { config } from '../config';
 import { RepoFile } from '../types';
@@ -60,16 +60,40 @@ function encodeGitHubPath(filePath: string): string {
 }
 
 export class GitHubService {
-  private static getHeaders(customToken?: string) {
+  private static getHeaders(customToken?: string, useGlobalFallback: boolean = true) {
     const headers: Record<string, string> = {
       Accept: 'application/vnd.github.v3+json',
       'User-Agent': 'GitHub-Knowledge-Assistant',
     };
-    const token = customToken || config.githubToken;
+    const token = customToken || (useGlobalFallback ? config.githubToken : '');
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
     return headers;
+  }
+
+  private static async githubGet(url: string, options: AxiosRequestConfig = {}, customToken?: string) {
+    try {
+      return await axios.get(url, {
+        ...options,
+        headers: {
+          ...this.getHeaders(customToken),
+          ...(options.headers || {}),
+        },
+      });
+    } catch (error: any) {
+      if (!customToken && config.githubToken && error.response?.status === 401) {
+        console.warn('[GitHubService] Global GITHUB_TOKEN returned 401; retrying unauthenticated for public request.');
+        return axios.get(url, {
+          ...options,
+          headers: {
+            ...this.getHeaders(undefined, false),
+            ...(options.headers || {}),
+          },
+        });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -127,10 +151,11 @@ export class GitHubService {
    */
   public static async getRepoMetadata(owner: string, repo: string, customToken?: string): Promise<GitHubRepoMetadata> {
     try {
-      const response = await axios.get(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
-        headers: this.getHeaders(customToken),
-        timeout: 15000,
-      });
+      const response = await this.githubGet(
+        `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+        { timeout: 15000 },
+        customToken
+      );
 
       return {
         owner: response.data.owner.login,
@@ -163,12 +188,10 @@ export class GitHubService {
    */
   public static async fetchRepoTree(owner: string, repo: string, branch: string, customToken?: string): Promise<RepoFile[]> {
     try {
-      const response = await axios.get(
+      const response = await this.githubGet(
         `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
-        {
-          headers: this.getHeaders(customToken),
-          timeout: 25000,
-        }
+        { timeout: 25000 },
+        customToken
       );
 
       if (!response.data.tree || !Array.isArray(response.data.tree)) {
@@ -255,12 +278,15 @@ export class GitHubService {
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
-        const response = await axios.get(rawUrl, {
-          headers: this.getHeaders(customToken),
-          responseType: 'text',
-          transformResponse: [(data) => data],
-          timeout: 10000,
-        });
+        const response = await this.githubGet(
+          rawUrl,
+          {
+            responseType: 'text',
+            transformResponse: [(data) => data],
+            timeout: 10000,
+          },
+          customToken
+        );
         return typeof response.data === 'string' ? response.data : JSON.stringify(response.data);
       } catch (err: any) {
         const status = err.response?.status;
@@ -270,12 +296,10 @@ export class GitHubService {
 
         if (attempt === maxRetries) {
           try {
-            const apiRes = await axios.get(
+            const apiRes = await this.githubGet(
               `https://api.github.com/repos/${encodedOwner}/${encodedRepo}/contents/${encodedPath}?ref=${encodedBranch}`,
-              {
-                headers: this.getHeaders(customToken),
-                timeout: 10000,
-              }
+              { timeout: 10000 },
+              customToken
             );
             if (apiRes.data && apiRes.data.content && apiRes.data.encoding === 'base64') {
               return Buffer.from(apiRes.data.content, 'base64').toString('utf-8');
@@ -420,10 +444,7 @@ export class GitHubService {
 
     try {
       const apiUrl = `https://api.github.com/repos/${encodedOwner}/${encodedRepo}/contents/${encodedPath}?ref=${encodedBranch}`;
-      const apiRes = await axios.get(apiUrl, {
-        headers: this.getHeaders(customToken),
-        timeout: 10000,
-      });
+      const apiRes = await this.githubGet(apiUrl, { timeout: 10000 }, customToken);
 
       const data = apiRes.data;
 
@@ -443,12 +464,10 @@ export class GitHubService {
       }
 
       if (data && data.sha) {
-        const blobRes = await axios.get(
+        const blobRes = await this.githubGet(
           `https://api.github.com/repos/${encodedOwner}/${encodedRepo}/git/blobs/${encodeURIComponent(data.sha)}`,
-          {
-            headers: this.getHeaders(customToken),
-            timeout: 12000,
-          }
+          { timeout: 12000 },
+          customToken
         );
         if (blobRes.data && blobRes.data.content && blobRes.data.encoding === 'base64') {
           const decodedContent = Buffer.from(blobRes.data.content, 'base64').toString('utf-8');

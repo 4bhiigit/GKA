@@ -59,9 +59,9 @@ export const config = {
   qdrantUrl: process.env.QDRANT_URL || 'http://localhost:6333',
   qdrantApiKey: process.env.QDRANT_API_KEY || '',
 
-  githubToken: process.env.GITHUB_TOKEN || '',
-  githubClientId: process.env.GITHUB_CLIENT_ID || '',
-  githubClientSecret: process.env.GITHUB_CLIENT_SECRET || '',
+  githubToken: (process.env.GITHUB_TOKEN || '').trim(),
+  githubClientId: (process.env.GITHUB_CLIENT_ID || '').trim(),
+  githubClientSecret: (process.env.GITHUB_CLIENT_SECRET || '').trim(),
   maxFilesPerRepo: parseInt(process.env.MAX_FILES_PER_REPO || '250', 10),
   maxFileSizeBytes: parseInt(process.env.MAX_FILE_SIZE_BYTES || '300000', 10), // ~300KB
 };
